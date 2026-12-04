@@ -153,7 +153,7 @@ install_python_fresh() {
   if [ "$IS_TERMUX" -eq 1 ] && command -v pkg >/dev/null 2>&1; then
     run_with_bar pkg update -y || true
     run_with_bar pkg install -y python openssl
-    run_with_bar pkg install -y cloudflared || true
+    run_with_bar pkg install -y termux-api iproute2 cloudflared || true
     return 0
   fi
 
@@ -237,6 +237,22 @@ mkdir -p "$PROJECT_DIR/media"
 chmod 700 "$PROJECT_DIR/media" 2>/dev/null || true
 
 if [ "$IS_TERMUX" -eq 1 ]; then
+  if command -v pkg >/dev/null 2>&1; then
+    TERMUX_EXTRA_PKGS=()
+    command -v termux-battery-status >/dev/null 2>&1 || TERMUX_EXTRA_PKGS+=(termux-api)
+    command -v ip >/dev/null 2>&1 || [ -x /system/bin/ip ] || TERMUX_EXTRA_PKGS+=(iproute2)
+    command -v cloudflared >/dev/null 2>&1 || TERMUX_EXTRA_PKGS+=(cloudflared)
+    if [ "${#TERMUX_EXTRA_PKGS[@]}" -gt 0 ]; then
+      run_with_bar pkg install -y "${TERMUX_EXTRA_PKGS[@]}" || true
+    fi
+  fi
+  if command -v termux-battery-status >/dev/null 2>&1; then
+    if ! "$VENV_PY" -c 'import subprocess; r=subprocess.run(["termux-battery-status"], capture_output=True, timeout=2); raise SystemExit(0 if (r.returncode==0 and r.stdout.strip()) else 1)' >/dev/null 2>&1; then
+      if [ "$NON_INTERACTIVE" -eq 0 ]; then
+        echo "[setup] Note: Install the Termux:API Android app (from F-Droid/GitHub) for live battery & 5G/Wi-Fi details."
+      fi
+    fi
+  fi
   if [ ! -r "$HOME/storage/shared" ] && [ ! -r "/sdcard" ]; then
     if command -v termux-setup-storage >/dev/null 2>&1; then
       if [ "$NON_INTERACTIVE" -eq 0 ]; then

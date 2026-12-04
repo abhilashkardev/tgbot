@@ -383,6 +383,7 @@ def setup_device_permissions(
             elif not non_interactive:
                 print("[setup] Note: Run 'termux-setup-storage' to grant Android shared storage access.")
         status["storage_ready"] = shared_ok
+        status["termux_api_installed"] = bool(shutil.which("termux-battery-status"))
 
     return status
 

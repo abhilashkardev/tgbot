@@ -35,7 +35,7 @@ Group and channel chats are ignored by default (except when extracting a specifi
    - Note down your **`api_id`** (numeric) and **`api_hash`** (secret string).
 2. **Supported Devices & OS:**
    - **Linux / macOS:** Bash shell (`setup.sh` auto-installs Python 3.10+ via `apt`, `dnf`, `yum`, `pacman`, `zypper`, `apk`, or Homebrew if missing).
-   - **Android (Termux):** Termux installed from F-Droid/GitHub (`setup.sh` auto-installs `python` and `openssl` via `pkg` and requests Android storage permission).
+   - **Android (Termux):** Termux installed from F-Droid/GitHub (`setup.sh` auto-installs `python`, `openssl`, `termux-api`, and `iproute2` via `pkg` and requests Android storage permission; install the **Termux:API** companion Android app from F-Droid/GitHub if you want live battery and Wi-Fi/5G telemetry).
    - **Windows 10/11:** Command Prompt or PowerShell (`setup.bat` auto-installs Python 3.12 via `winget` or the official Python installer if Python 3.10+ is missing).
 
 ---

@@ -178,6 +178,8 @@ class TestSetupScriptAndHelpers(unittest.TestCase):
             self.assertTrue(p.is_file(), f"Missing {name}")
             self.assertTrue(len(p.read_text(encoding="utf-8")) > 0)
         self.assertIn("TERMS & CONDITIONS", (root / "setup.sh").read_text(encoding="utf-8"))
+        self.assertIn("termux-api", (root / "setup.sh").read_text(encoding="utf-8"))
+        self.assertIn("iproute2", (root / "setup.sh").read_text(encoding="utf-8"))
         self.assertIn("TERMS ^& CONDITIONS", (root / "setup.bat").read_text(encoding="utf-8"))
 
     def test_setup_device_permissions_linux_and_termux(self):

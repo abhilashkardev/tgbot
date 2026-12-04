@@ -291,10 +291,61 @@ def _parse_dumpsys_battery(text: str) -> dict[str, Any] | None:
     }
 
 
+def _get_thermal_info(
+    thermal_dir: Path = Path("/sys/class/thermal"),
+) -> dict[str, Any]:
+    """Read accessible Linux/Android thermal zones as a lightweight temperature fallback."""
+    t_root = Path(thermal_dir)
+    if not t_root.is_dir():
+        return {"temperature_c": None, "thermal_zones": []}
+    try:
+        entries = sorted(t_root.iterdir(), key=lambda p: p.name)
+    except OSError:
+        entries = [t_root / f"thermal_zone{i}" for i in range(16) if (t_root / f"thermal_zone{i}").is_dir()]
+
+    zones: list[dict[str, Any]] = []
+    bat_temp: float | None = None
+    primary_temp: float | None = None
+    for entry in entries:
+        if not entry.name.startswith("thermal_zone"):
+            continue
+        raw_t = _read_text(entry / "temp")
+        if not raw_t or not raw_t.lstrip("-").isdigit():
+            continue
+        val = int(raw_t)
+        temp_c = round(val / 1000.0 if abs(val) > 200 else (val / 10.0 if abs(val) > 120 else float(val)), 1)
+        if not (5.0 <= temp_c <= 110.0):
+            continue
+        zname = _read_text(entry / "type") or entry.name
+        zones.append({"name": zname, "temp_c": temp_c})
+        low = zname.lower()
+        if bat_temp is None and any(k in low for k in ("battery", "bat", "bms")):
+            bat_temp = temp_c
+        if primary_temp is None and any(k in low for k in ("cpu", "soc", "pkg", "x86_pkg", "tsens", "skin", "ap")):
+            primary_temp = temp_c
+        if len(zones) >= 8:
+            break
+
+    chosen = bat_temp if bat_temp is not None else (primary_temp if primary_temp is not None else (zones[0]["temp_c"] if zones else None))
+    return {"temperature_c": chosen, "thermal_zones": zones[:4]}
+
+
 def _get_battery_info(
     power_supply_dir: Path = Path("/sys/class/power_supply"),
+    thermal_dir: Path = Path("/sys/class/thermal"),
+    thermal_info: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    therm = thermal_info if thermal_info is not None else _get_thermal_info(thermal_dir)
+
+    def _enrich(res: dict[str, Any]) -> dict[str, Any]:
+        if res.get("temperature_c") is None and therm.get("temperature_c") is not None:
+            res["temperature_c"] = therm["temperature_c"]
+        if therm.get("thermal_zones") and not res.get("thermal_zones"):
+            res["thermal_zones"] = therm["thermal_zones"]
+        return res
+
     ps_root = Path(power_supply_dir)
+    plugged_sources: list[str] = []
     if ps_root.is_dir():
         try:
             entries = sorted(ps_root.iterdir(), key=lambda p: p.name)
@@ -306,7 +357,6 @@ def _get_battery_info(
                 for cand in ("battery", "BAT0", "BAT1", "BAT2", "bms", "ac", "AC", "AC0", "usb", "USB", "Mains")
                 if (ps_root / cand).is_dir()
             ]
-        plugged_sources: list[str] = []
         bat_dir: Path | None = None
         for entry in entries:
             uev = _parse_uevent(entry / "uevent")
@@ -352,7 +402,7 @@ def _get_battery_info(
 
                 plugged_in = bool(plugged_sources) or status.lower() in {"charging", "full", "not charging"}
                 is_charging, charging_state = _format_charging_state(status, plugged_in)
-                return {
+                return _enrich({
                     "present": True,
                     "percent": percent,
                     "status": status,
@@ -367,7 +417,7 @@ def _get_battery_info(
                     "voltage_v": voltage_v,
                     "power_w": power_w,
                     "cycle_count": cycle_count,
-                }
+                })
 
     if is_termux():
         t_bat = _find_termux_cmd("termux-battery-status")
@@ -390,7 +440,7 @@ def _get_battery_info(
                 is_charging, charging_state = _format_charging_state(status_title, plugged_in)
                 cur_val = data.get("current")
                 current_ma = round(abs(float(cur_val)) / 1000.0, 1) if isinstance(cur_val, (int, float)) else None
-                return {
+                return _enrich({
                     "present": True,
                     "percent": data.get("percentage"),
                     "status": status_title,
@@ -406,7 +456,7 @@ def _get_battery_info(
                     "power_w": None,
                     "current_ma": current_ma,
                     "cycle_count": None,
-                }
+                })
             except Exception:  # noqa: BLE001
                 pass
 
@@ -418,27 +468,28 @@ def _get_battery_info(
                 )
                 parsed = _parse_dumpsys_battery(out)
                 if parsed is not None:
-                    return parsed
+                    return _enrich(parsed)
             except Exception:  # noqa: BLE001
                 pass
 
-        return {
+        has_ext = bool(plugged_sources)
+        return _enrich({
             "present": False,
             "percent": None,
             "status": "Battery unavailable on Termux",
             "is_charging": False,
-            "plugged_in": False,
-            "charging_state": "Unavailable",
-            "plugged": "Unknown",
-            "power_source": "Android",
+            "plugged_in": has_ext,
+            "charging_state": "Plugged (" + ", ".join(plugged_sources) + ")" if has_ext else "Unavailable",
+            "plugged": ", ".join(plugged_sources) if has_ext else "Unknown",
+            "power_source": ", ".join(plugged_sources) if has_ext else "Android (Sensor Restricted)",
             "technology": None,
             "temperature_c": None,
             "health": None,
             "voltage_v": None,
             "power_w": None,
             "cycle_count": None,
-            "hint": "Install Termux:API Android app and run 'pkg install termux-api' in Termux.",
-        }
+            "hint": "Showing thermal & system telemetry instead; install Termux:API for battery %.",
+        })
 
     if os.name == "nt":
         try:
@@ -511,22 +562,22 @@ def _get_battery_info(
         except Exception:  # noqa: BLE001
             pass
 
-    return {
+    return _enrich({
         "present": False,
         "percent": None,
         "status": "No battery detected (AC / Desktop)",
         "is_charging": False,
         "plugged_in": True,
         "charging_state": "AC Power",
-        "plugged": "AC",
-        "power_source": None,
+        "plugged": ", ".join(plugged_sources) if plugged_sources else "AC",
+        "power_source": ", ".join(plugged_sources) if plugged_sources else "AC Mains",
         "technology": None,
         "temperature_c": None,
         "health": None,
         "voltage_v": None,
         "power_w": None,
         "cycle_count": None,
-    }
+    })
 
 
 _CELLULAR_GEN_MAP = {
@@ -1104,11 +1155,14 @@ def collect_device_info(
         except OSError:
             load_avg = None
 
+    therm = _get_thermal_info()
     mem = _get_memory_info()
     hardware = {
         "cpu_model": _get_cpu_model(),
         "cpu_cores": os.cpu_count() or 1,
         "load_avg": load_avg,
+        "temperature_c": therm.get("temperature_c"),
+        "thermal_zones": therm.get("thermal_zones") or [],
         **mem,
     }
 
@@ -1136,7 +1190,7 @@ def collect_device_info(
         "device": device,
         "hardware": hardware,
         "storage": _get_storage_info(base_dir, db_path, media_dir),
-        "battery": _get_battery_info(),
+        "battery": _get_battery_info(thermal_info=therm),
         "network": _get_network_info(
             web_host=web_host,
             web_port=web_port,

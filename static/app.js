@@ -1256,11 +1256,18 @@
           : "";
 
       const diskPct = st.percent ?? 0;
+      const netSummary = net.connection_detail
+        ? `${net.connection_type} (${net.connection_detail})`
+        : (net.connection_type || (net.telegram_online ? "Online" : "Offline"));
+      const tempVal = bat.temperature_c != null ? bat.temperature_c : hw.temperature_c;
+      const thermalZones = (bat.thermal_zones && bat.thermal_zones.length ? bat.thermal_zones : hw.thermal_zones) || [];
+      const thermalZonesSummary = thermalZones.slice(0, 3).map((z) => `${z.name}: ${z.temp_c}°C`).join(" · ");
+
       const batBadge = bat.present
         ? (bat.percent != null
             ? `${bat.is_charging ? "⚡ " : ""}${bat.percent}% · ${bat.charging_state || bat.status || "Battery"}`
             : (bat.charging_state || bat.status || "Battery"))
-        : "AC / Desktop";
+        : (bat.plugged && bat.plugged !== "Unknown" ? bat.plugged : (bat.charging_state || "Other Info"));
       const batExtraParts = [];
       if (bat.power_w != null) batExtraParts.push(`${bat.power_w} W`);
       if (bat.voltage_v != null) batExtraParts.push(`${bat.voltage_v} V`);
@@ -1270,12 +1277,22 @@
            ${kv("Battery %", bat.percent != null ? `${bat.percent}%` : "Unknown")}
            ${kv("Charging", bat.is_charging ? "⚡ Yes (Charging)" : (bat.plugged_in ? `🔌 No (${bat.charging_state || "Plugged in"})` : "🔋 No (Discharging)"))}
            ${kv("Power Source", bat.plugged || bat.power_source || "Unknown")}
-           ${bat.temperature_c != null ? kv("Temperature", `${bat.temperature_c} °C`) : ""}
+           ${tempVal != null ? kv("Temperature", `${tempVal} °C`) : ""}
            ${bat.health ? kv("Health", bat.health) : ""}
            ${bat.technology ? kv("Technology", bat.technology) : ""}
            ${batExtraParts.length ? kv("Electrical", batExtraParts.join(" · ")) : ""}
            ${bat.cycle_count != null ? kv("Cycle Count", bat.cycle_count) : ""}`
-        : `${kv("Status", bat.status || "No battery detected")}${bat.hint ? `<div class="muted" style="margin-top:6px;">${esc(bat.hint)}</div>` : ""}`;
+        : `<div id="host-browser-battery-fallback"></div>
+           ${kv("Battery Status", bat.status || "Unavailable")}
+           ${bat.power_source || bat.plugged ? kv("Power Source", bat.power_source || bat.plugged) : ""}
+           ${tempVal != null ? kv("Device Temp", `${tempVal} °C`) : ""}
+           ${thermalZonesSummary ? kv("Thermal Sensors", thermalZonesSummary) : ""}
+           ${kv("Device", `${(d.kind || "host").toUpperCase()} · ${d.os || "Unknown"}`)}
+           ${kv("CPU & RAM", `${hw.cpu_cores || "?"} cores${hw.ram_percent != null ? ` · ${hw.ram_percent}% RAM (${hw.ram_used_human}/${hw.ram_total_human})` : ""}`)}
+           ${kv("Storage Free", `${st.free_human || "Unknown"} (${diskPct}% used)`)}
+           ${kv("Connection", netSummary)}
+           ${kv("Uptime", d.uptime_human && d.uptime_human !== "Unknown" ? `${d.uptime_human} (Bot ${d.bot_uptime_human})` : `Bot ${d.bot_uptime_human || "Unknown"}`)}
+           ${bat.hint ? `<div class="muted" style="margin-top:6px;">${esc(bat.hint)}</div>` : ""}`;
 
       const ifacesHtml = (net.interfaces || [])
         .map(
@@ -1327,6 +1344,7 @@
             <div class="dev-card-title"><span>⚙ Hardware</span><span>${esc(hw.cpu_cores)} cores</span></div>
             ${kv("CPU", hw.cpu_model)}
             ${hw.load_avg ? kv("Load Avg (1/5/15m)", hw.load_avg.join(" · ")) : ""}
+            ${hw.temperature_c != null ? kv("Temperature", `${hw.temperature_c} °C`) : ""}
             ${ramBarHtml}
             ${swapHtml}
           </div>
@@ -1342,7 +1360,7 @@
           </div>
 
           <div class="dev-card">
-            <div class="dev-card-title"><span>🔋 Battery</span><span>${esc(batBadge)}</span></div>
+            <div class="dev-card-title"><span>${bat.present ? "🔋 Battery" : "🔋 Power & Other Info"}</span><span id="dev-battery-badge">${esc(batBadge)}</span></div>
             ${batHtml}
           </div>
 
@@ -1373,10 +1391,21 @@
 
       if (typeof navigator.getBattery === "function") {
         navigator.getBattery().then((b) => {
-          const slot = $("client-battery-slot");
-          if (!slot) return;
           const pct = Math.round((b.level ?? 0) * 100);
-          slot.innerHTML = kv("Client Battery", `${b.charging ? "⚡ " : "🔋 "}${pct}% (${b.charging ? "Charging" : "Not charging"})`);
+          const slot = $("client-battery-slot");
+          if (slot) {
+            slot.innerHTML = kv("Client Battery", `${b.charging ? "⚡ " : "🔋 "}${pct}% (${b.charging ? "Charging" : "Not charging"})`);
+          }
+          if (!bat.present) {
+            const hostSlot = $("host-browser-battery-fallback");
+            if (hostSlot) {
+              hostSlot.innerHTML = `${bar(pct, batTone(pct))}${kv("Browser Battery %", `${pct}%`)}${kv("Charging", b.charging ? "⚡ Yes (Charging)" : "🔋 No (Not charging)")}`;
+            }
+            const badge = $("dev-battery-badge");
+            if (badge) {
+              badge.textContent = `${b.charging ? "⚡ " : ""}${pct}% · Browser`;
+            }
+          }
         }).catch(() => {});
       }
     } else if (name === "files") {

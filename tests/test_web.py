@@ -792,6 +792,9 @@ class TestWebServer(unittest.IsolatedAsyncioTestCase):
         self.assertIn(b".dev-card", css_b)
         self.assertIn(b"/api/device", js_b)
         self.assertIn(b"Connection Type", js_b)
+        self.assertIn(b"Power & Other Info", js_b)
+        self.assertIn(b"host-browser-battery-fallback", js_b)
+        self.assertIn(b"Thermal Sensors", js_b)
 
     async def test_device_info_battery_sysfs_parser(self):
         import device
@@ -887,6 +890,33 @@ class TestWebServer(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(parsed_ds["is_charging"])
             self.assertEqual(parsed_ds["plugged"], "USB")
             self.assertEqual(parsed_ds["voltage_v"], 4.05)
+
+            # When battery status is unavailable on Termux, fallback includes thermal & power source info
+            therm = Path(td) / "thermal"
+            z0 = therm / "thermal_zone0"
+            z0.mkdir(parents=True)
+            (z0 / "type").write_text("soc-thermal\n", encoding="utf-8")
+            (z0 / "temp").write_text("41500\n", encoding="utf-8")
+
+            usb_ps = Path(td) / "usb_only_ps"
+            usb_dir = usb_ps / "usb"
+            usb_dir.mkdir(parents=True)
+            (usb_dir / "type").write_text("USB\n", encoding="utf-8")
+            (usb_dir / "online").write_text("1\n", encoding="utf-8")
+
+            with patch("device.is_termux", return_value=True), patch(
+                "device._find_termux_cmd", return_value=None
+            ), patch("device._find_android_tool", return_value=None):
+                res_unavail = device._get_battery_info(
+                    power_supply_dir=usb_ps,
+                    thermal_dir=therm,
+                )
+            self.assertFalse(res_unavail["present"])
+            self.assertEqual(res_unavail["temperature_c"], 41.5)
+            self.assertEqual(res_unavail["thermal_zones"][0]["name"], "soc-thermal")
+            self.assertEqual(res_unavail["plugged"], "usb")
+            self.assertTrue(res_unavail["plugged_in"])
+            self.assertIn("usb", res_unavail["power_source"])
 
     async def test_device_network_connection_type_variants(self):
         from unittest.mock import patch

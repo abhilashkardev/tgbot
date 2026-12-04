@@ -225,6 +225,72 @@ def _format_charging_state(status: str, plugged_in: bool) -> tuple[bool, str]:
     return False, "Not charging (On battery)"
 
 
+def _parse_uevent(path: Path) -> dict[str, str]:
+    raw = _read_text(path)
+    out: dict[str, str] = {}
+    if not raw:
+        return out
+    for line in raw.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            out[k.strip()] = v.strip()
+    return out
+
+
+def _find_termux_cmd(name: str) -> str | None:
+    found = shutil.which(name)
+    if found:
+        return found
+    prefix = os.environ.get("PREFIX", "/data/data/com.termux/files/usr")
+    cand = Path(prefix) / "bin" / name
+    return str(cand) if cand.is_file() else None
+
+
+def _parse_dumpsys_battery(text: str) -> dict[str, Any] | None:
+    if not text or "level:" not in text.lower():
+        return None
+    kv: dict[str, str] = {}
+    for line in text.splitlines():
+        if ":" in line:
+            k, v = line.split(":", 1)
+            kv[k.strip().lower()] = v.strip()
+    level_s = kv.get("level", "")
+    if not level_s.isdigit():
+        return None
+    percent = int(level_s)
+    ac = kv.get("ac powered", "").lower() == "true"
+    usb = kv.get("usb powered", "").lower() == "true"
+    wireless = kv.get("wireless powered", "").lower() == "true"
+    plugged_in = ac or usb or wireless
+    status_code = kv.get("status", "")
+    status_map = {"2": "Charging", "3": "Discharging", "4": "Not charging", "5": "Full"}
+    status = status_map.get(status_code, "Charging" if plugged_in else "Discharging")
+    if status == "Charging":
+        plugged_in = True
+    is_charging, charging_state = _format_charging_state(status, plugged_in)
+    plugged = "AC Charger" if ac else ("USB" if usb else ("Wireless" if wireless else "Battery"))
+    temp_raw = kv.get("temperature", "")
+    temp_c = round(int(temp_raw) / 10.0, 1) if temp_raw.lstrip("-").isdigit() else None
+    volt_raw = kv.get("voltage", "")
+    voltage_v = round(int(volt_raw) / 1000.0, 2) if volt_raw.isdigit() else None
+    return {
+        "present": True,
+        "percent": percent,
+        "status": status,
+        "is_charging": is_charging,
+        "plugged_in": plugged_in,
+        "charging_state": charging_state,
+        "plugged": plugged,
+        "power_source": "Android Battery",
+        "technology": kv.get("technology") or None,
+        "temperature_c": temp_c,
+        "health": None,
+        "voltage_v": voltage_v,
+        "power_w": None,
+        "cycle_count": None,
+    }
+
+
 def _get_battery_info(
     power_supply_dir: Path = Path("/sys/class/power_supply"),
 ) -> dict[str, Any]:
@@ -243,66 +309,72 @@ def _get_battery_info(
         plugged_sources: list[str] = []
         bat_dir: Path | None = None
         for entry in entries:
-            ptype = (_read_text(entry / "type") or "").lower()
+            uev = _parse_uevent(entry / "uevent")
+            ptype = (_read_text(entry / "type") or uev.get("POWER_SUPPLY_TYPE", "")).lower()
             if ptype == "battery" or entry.name.upper().startswith("BAT") or entry.name.lower() == "battery":
                 if bat_dir is None:
                     bat_dir = entry
             elif ptype in {"mains", "usb", "ac", "wireless"} or entry.name.upper().startswith(("AC", "ADP", "USB")):
-                if _read_text(entry / "online") == "1":
+                online = _read_text(entry / "online") or uev.get("POWER_SUPPLY_ONLINE")
+                if online == "1":
                     plugged_sources.append(entry.name)
         if bat_dir is not None:
-            cap_raw = _read_text(bat_dir / "capacity")
+            uev = _parse_uevent(bat_dir / "uevent")
+            cap_raw = _read_text(bat_dir / "capacity") or uev.get("POWER_SUPPLY_CAPACITY")
             percent = int(cap_raw) if cap_raw and cap_raw.isdigit() else None
-            status = _read_text(bat_dir / "status") or "Unknown"
-            health = _read_text(bat_dir / "health")
-            tech = _read_text(bat_dir / "technology")
-            temp_raw = _read_text(bat_dir / "temp")
-            temp_c: float | None = None
-            if temp_raw:
-                try:
-                    tval = float(temp_raw)
-                    temp_c = round(tval / 10.0 if abs(tval) > 100 else tval, 1)
-                except ValueError:
-                    pass
-            volt_raw = _read_text(bat_dir / "voltage_now")
-            voltage_v: float | None = None
-            if volt_raw and volt_raw.lstrip("-").isdigit():
-                voltage_v = round(abs(int(volt_raw)) / 1_000_000.0, 2)
-            pwr_raw = _read_text(bat_dir / "power_now")
-            cur_raw = _read_text(bat_dir / "current_now")
-            power_w: float | None = None
-            if pwr_raw and pwr_raw.lstrip("-").isdigit():
-                power_w = round(abs(int(pwr_raw)) / 1_000_000.0, 2)
-            elif cur_raw and cur_raw.lstrip("-").isdigit() and voltage_v is not None:
-                power_w = round((abs(int(cur_raw)) / 1_000_000.0) * voltage_v, 2)
-            cyc_raw = _read_text(bat_dir / "cycle_count")
-            cycle_count = int(cyc_raw) if cyc_raw and cyc_raw.isdigit() and int(cyc_raw) >= 0 else None
+            status = _read_text(bat_dir / "status") or uev.get("POWER_SUPPLY_STATUS") or "Unknown"
+            # On Android SELinux, /sys/class/power_supply/battery exists but files are unreadable:
+            # only trust sysfs if we actually read percentage or a non-Unknown status.
+            if percent is not None or status != "Unknown":
+                health = _read_text(bat_dir / "health") or uev.get("POWER_SUPPLY_HEALTH")
+                tech = _read_text(bat_dir / "technology") or uev.get("POWER_SUPPLY_TECHNOLOGY")
+                temp_raw = _read_text(bat_dir / "temp") or uev.get("POWER_SUPPLY_TEMP")
+                temp_c: float | None = None
+                if temp_raw:
+                    try:
+                        tval = float(temp_raw)
+                        temp_c = round(tval / 10.0 if abs(tval) > 100 else tval, 1)
+                    except ValueError:
+                        pass
+                volt_raw = _read_text(bat_dir / "voltage_now") or uev.get("POWER_SUPPLY_VOLTAGE_NOW")
+                voltage_v: float | None = None
+                if volt_raw and volt_raw.lstrip("-").isdigit():
+                    voltage_v = round(abs(int(volt_raw)) / 1_000_000.0, 2)
+                pwr_raw = _read_text(bat_dir / "power_now") or uev.get("POWER_SUPPLY_POWER_NOW")
+                cur_raw = _read_text(bat_dir / "current_now") or uev.get("POWER_SUPPLY_CURRENT_NOW")
+                power_w: float | None = None
+                if pwr_raw and pwr_raw.lstrip("-").isdigit():
+                    power_w = round(abs(int(pwr_raw)) / 1_000_000.0, 2)
+                elif cur_raw and cur_raw.lstrip("-").isdigit() and voltage_v is not None:
+                    power_w = round((abs(int(cur_raw)) / 1_000_000.0) * voltage_v, 2)
+                cyc_raw = _read_text(bat_dir / "cycle_count") or uev.get("POWER_SUPPLY_CYCLE_COUNT")
+                cycle_count = int(cyc_raw) if cyc_raw and cyc_raw.isdigit() and int(cyc_raw) >= 0 else None
 
-            plugged_in = bool(plugged_sources) or status.lower() in {"charging", "full", "not charging"}
-            is_charging, charging_state = _format_charging_state(status, plugged_in)
-            return {
-                "present": True,
-                "percent": percent,
-                "status": status,
-                "is_charging": is_charging,
-                "plugged_in": plugged_in,
-                "charging_state": charging_state,
-                "plugged": ", ".join(plugged_sources) if plugged_sources else ("Plugged" if plugged_in else "Battery"),
-                "power_source": bat_dir.name,
-                "technology": tech,
-                "temperature_c": temp_c,
-                "health": health,
-                "voltage_v": voltage_v,
-                "power_w": power_w,
-                "cycle_count": cycle_count,
-            }
+                plugged_in = bool(plugged_sources) or status.lower() in {"charging", "full", "not charging"}
+                is_charging, charging_state = _format_charging_state(status, plugged_in)
+                return {
+                    "present": True,
+                    "percent": percent,
+                    "status": status,
+                    "is_charging": is_charging,
+                    "plugged_in": plugged_in,
+                    "charging_state": charging_state,
+                    "plugged": ", ".join(plugged_sources) if plugged_sources else ("Plugged" if plugged_in else "Battery"),
+                    "power_source": bat_dir.name,
+                    "technology": tech,
+                    "temperature_c": temp_c,
+                    "health": health,
+                    "voltage_v": voltage_v,
+                    "power_w": power_w,
+                    "cycle_count": cycle_count,
+                }
 
     if is_termux():
-        t_bat = shutil.which("termux-battery-status")
+        t_bat = _find_termux_cmd("termux-battery-status")
         if t_bat:
             try:
                 raw = subprocess.check_output(
-                    [t_bat], text=True, timeout=1.5, stderr=subprocess.DEVNULL
+                    [t_bat], text=True, timeout=2.0, stderr=subprocess.DEVNULL
                 )
                 data = json.loads(raw)
                 raw_status = str(data.get("status") or "Unknown").strip()
@@ -337,6 +409,36 @@ def _get_battery_info(
                 }
             except Exception:  # noqa: BLE001
                 pass
+
+        dumpsys = _find_android_tool("dumpsys")
+        if dumpsys:
+            try:
+                out = subprocess.check_output(
+                    [dumpsys, "battery"], text=True, timeout=1.5, stderr=subprocess.DEVNULL
+                )
+                parsed = _parse_dumpsys_battery(out)
+                if parsed is not None:
+                    return parsed
+            except Exception:  # noqa: BLE001
+                pass
+
+        return {
+            "present": False,
+            "percent": None,
+            "status": "Battery unavailable on Termux",
+            "is_charging": False,
+            "plugged_in": False,
+            "charging_state": "Unavailable",
+            "plugged": "Unknown",
+            "power_source": "Android",
+            "technology": None,
+            "temperature_c": None,
+            "health": None,
+            "voltage_v": None,
+            "power_w": None,
+            "cycle_count": None,
+            "hint": "Install Termux:API Android app and run 'pkg install termux-api' in Termux.",
+        }
 
     if os.name == "nt":
         try:

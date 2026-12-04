@@ -850,7 +850,7 @@ class TestWebServer(unittest.IsolatedAsyncioTestCase):
                 }
             )
             with patch("device.is_termux", return_value=True), patch(
-                "device.shutil.which", return_value="/data/data/com.termux/files/usr/bin/termux-battery-status"
+                "device._find_termux_cmd", return_value="/data/data/com.termux/files/usr/bin/termux-battery-status"
             ), patch("device.subprocess.check_output", return_value=termux_json):
                 res_tmx = device._get_battery_info(power_supply_dir=Path(td) / "missing_sys_ps")
             self.assertTrue(res_tmx["present"])
@@ -859,6 +859,34 @@ class TestWebServer(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(res_tmx["plugged_in"])
             self.assertEqual(res_tmx["plugged"], "AC Charger")
             self.assertEqual(res_tmx["current_ma"], 1850.0)
+
+            # Android SELinux: /sys/class/power_supply/battery dir exists but unreadable -> falls through to termux-battery-status
+            selinux_ps = Path(td) / "selinux_ps"
+            (selinux_ps / "battery").mkdir(parents=True)
+            with patch("device.is_termux", return_value=True), patch(
+                "device._find_termux_cmd", return_value="/data/data/com.termux/files/usr/bin/termux-battery-status"
+            ), patch("device.subprocess.check_output", return_value=termux_json):
+                res_fall = device._get_battery_info(power_supply_dir=selinux_ps)
+            self.assertTrue(res_fall["present"])
+            self.assertEqual(res_fall["percent"], 64)
+            self.assertEqual(res_fall["power_source"], "Android Battery")
+
+            # dumpsys battery parser fallback
+            dumpsys_txt = (
+                "Current Battery Service state:\n"
+                "  AC powered: false\n"
+                "  USB powered: true\n"
+                "  status: 2\n"
+                "  level: 51\n"
+                "  temperature: 305\n"
+                "  voltage: 4050\n"
+            )
+            parsed_ds = device._parse_dumpsys_battery(dumpsys_txt)
+            self.assertIsNotNone(parsed_ds)
+            self.assertEqual(parsed_ds["percent"], 51)
+            self.assertTrue(parsed_ds["is_charging"])
+            self.assertEqual(parsed_ds["plugged"], "USB")
+            self.assertEqual(parsed_ds["voltage_v"], 4.05)
 
     async def test_device_network_connection_type_variants(self):
         from unittest.mock import patch

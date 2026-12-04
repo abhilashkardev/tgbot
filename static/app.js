@@ -1275,7 +1275,7 @@
            ${bat.technology ? kv("Technology", bat.technology) : ""}
            ${batExtraParts.length ? kv("Electrical", batExtraParts.join(" · ")) : ""}
            ${bat.cycle_count != null ? kv("Cycle Count", bat.cycle_count) : ""}`
-        : kv("Status", bat.status || "No battery detected");
+        : `${kv("Status", bat.status || "No battery detected")}${bat.hint ? `<div class="muted" style="margin-top:6px;">${esc(bat.hint)}</div>` : ""}`;
 
       const ifacesHtml = (net.interfaces || [])
         .map(

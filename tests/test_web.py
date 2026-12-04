@@ -806,6 +806,9 @@ class TestWebServer(unittest.IsolatedAsyncioTestCase):
             (bat / "health").write_text("Good\n", encoding="utf-8")
             (bat / "technology").write_text("Li-ion\n", encoding="utf-8")
             (bat / "temp").write_text("325\n", encoding="utf-8")
+            (bat / "voltage_now").write_text("4180000\n", encoding="utf-8")
+            (bat / "power_now").write_text("12500000\n", encoding="utf-8")
+            (bat / "cycle_count").write_text("42\n", encoding="utf-8")
 
             ac = ps / "AC0"
             ac.mkdir()
@@ -816,9 +819,46 @@ class TestWebServer(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(res["present"])
             self.assertEqual(res["percent"], 78)
             self.assertEqual(res["status"], "Charging")
+            self.assertTrue(res["is_charging"])
+            self.assertTrue(res["plugged_in"])
+            self.assertEqual(res["charging_state"], "Charging")
             self.assertEqual(res["plugged"], "AC0")
             self.assertEqual(res["temperature_c"], 32.5)
             self.assertEqual(res["health"], "Good")
+            self.assertEqual(res["voltage_v"], 4.18)
+            self.assertEqual(res["power_w"], 12.5)
+            self.assertEqual(res["cycle_count"], 42)
+
+            # Discharging state
+            (bat / "status").write_text("Discharging\n", encoding="utf-8")
+            (ac / "online").write_text("0\n", encoding="utf-8")
+            res_dis = device._get_battery_info(power_supply_dir=ps)
+            self.assertFalse(res_dis["is_charging"])
+            self.assertFalse(res_dis["plugged_in"])
+            self.assertEqual(res_dis["charging_state"], "Not charging (On battery)")
+
+            # Termux battery status fallback
+            from unittest.mock import patch
+            termux_json = json.dumps(
+                {
+                    "percentage": 64,
+                    "status": "CHARGING",
+                    "plugged": "PLUGGED_AC",
+                    "temperature": 31.4,
+                    "health": "GOOD",
+                    "current": 1850000,
+                }
+            )
+            with patch("device.is_termux", return_value=True), patch(
+                "device.shutil.which", return_value="/data/data/com.termux/files/usr/bin/termux-battery-status"
+            ), patch("device.subprocess.check_output", return_value=termux_json):
+                res_tmx = device._get_battery_info(power_supply_dir=Path(td) / "missing_sys_ps")
+            self.assertTrue(res_tmx["present"])
+            self.assertEqual(res_tmx["percent"], 64)
+            self.assertTrue(res_tmx["is_charging"])
+            self.assertTrue(res_tmx["plugged_in"])
+            self.assertEqual(res_tmx["plugged"], "AC Charger")
+            self.assertEqual(res_tmx["current_ma"], 1850.0)
 
     async def test_device_network_connection_type_variants(self):
         from unittest.mock import patch

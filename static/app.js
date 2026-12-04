@@ -1256,13 +1256,25 @@
           : "";
 
       const diskPct = st.percent ?? 0;
+      const batBadge = bat.present
+        ? (bat.percent != null
+            ? `${bat.is_charging ? "⚡ " : ""}${bat.percent}% · ${bat.charging_state || bat.status || "Battery"}`
+            : (bat.charging_state || bat.status || "Battery"))
+        : "AC / Desktop";
+      const batExtraParts = [];
+      if (bat.power_w != null) batExtraParts.push(`${bat.power_w} W`);
+      if (bat.voltage_v != null) batExtraParts.push(`${bat.voltage_v} V`);
+      if (bat.current_ma != null) batExtraParts.push(`${bat.current_ma} mA`);
       const batHtml = bat.present
         ? `${bat.percent != null ? bar(bat.percent, batTone(bat.percent)) : ""}
-           ${kv("Charge", bat.percent != null ? `${bat.percent}%` : "Unknown")}
-           ${kv("Status", bat.status)}
+           ${kv("Battery %", bat.percent != null ? `${bat.percent}%` : "Unknown")}
+           ${kv("Charging", bat.is_charging ? "⚡ Yes (Charging)" : (bat.plugged_in ? `🔌 No (${bat.charging_state || "Plugged in"})` : "🔋 No (Discharging)"))}
            ${kv("Power Source", bat.plugged || bat.power_source || "Unknown")}
            ${bat.temperature_c != null ? kv("Temperature", `${bat.temperature_c} °C`) : ""}
-           ${bat.health ? kv("Health", bat.health) : ""}`
+           ${bat.health ? kv("Health", bat.health) : ""}
+           ${bat.technology ? kv("Technology", bat.technology) : ""}
+           ${batExtraParts.length ? kv("Electrical", batExtraParts.join(" · ")) : ""}
+           ${bat.cycle_count != null ? kv("Cycle Count", bat.cycle_count) : ""}`
         : kv("Status", bat.status || "No battery detected");
 
       const ifacesHtml = (net.interfaces || [])
@@ -1330,7 +1342,7 @@
           </div>
 
           <div class="dev-card">
-            <div class="dev-card-title"><span>🔋 Battery</span><span>${bat.present && bat.percent != null ? esc(`${bat.percent}%`) : "AC"}</span></div>
+            <div class="dev-card-title"><span>🔋 Battery</span><span>${esc(batBadge)}</span></div>
             ${batHtml}
           </div>
 
@@ -1364,7 +1376,7 @@
           const slot = $("client-battery-slot");
           if (!slot) return;
           const pct = Math.round((b.level ?? 0) * 100);
-          slot.innerHTML = kv("Client Battery", `${pct}% (${b.charging ? "Charging" : "Discharging"})`);
+          slot.innerHTML = kv("Client Battery", `${b.charging ? "⚡ " : "🔋 "}${pct}% (${b.charging ? "Charging" : "Not charging"})`);
         }).catch(() => {});
       }
     } else if (name === "files") {

@@ -213,6 +213,18 @@ def _get_system_uptime() -> float | None:
     return None
 
 
+def _format_charging_state(status: str, plugged_in: bool) -> tuple[bool, str]:
+    low = (status or "").strip().lower()
+    is_charging = low == "charging"
+    if is_charging:
+        return True, "Charging"
+    if low == "full" and plugged_in:
+        return False, "Full (Plugged in)"
+    if plugged_in:
+        return False, "Not charging (Plugged in)"
+    return False, "Not charging (On battery)"
+
+
 def _get_battery_info(
     power_supply_dir: Path = Path("/sys/class/power_supply"),
 ) -> dict[str, Any]:
@@ -222,6 +234,12 @@ def _get_battery_info(
             entries = sorted(ps_root.iterdir(), key=lambda p: p.name)
         except OSError:
             entries = []
+        if not entries:
+            entries = [
+                ps_root / cand
+                for cand in ("battery", "BAT0", "BAT1", "BAT2", "bms", "ac", "AC", "AC0", "usb", "USB", "Mains")
+                if (ps_root / cand).is_dir()
+            ]
         plugged_sources: list[str] = []
         bat_dir: Path | None = None
         for entry in entries:
@@ -229,7 +247,7 @@ def _get_battery_info(
             if ptype == "battery" or entry.name.upper().startswith("BAT") or entry.name.lower() == "battery":
                 if bat_dir is None:
                     bat_dir = entry
-            elif ptype in {"mains", "usb", "ac"} or entry.name.upper().startswith(("AC", "ADP", "USB")):
+            elif ptype in {"mains", "usb", "ac", "wireless"} or entry.name.upper().startswith(("AC", "ADP", "USB")):
                 if _read_text(entry / "online") == "1":
                     plugged_sources.append(entry.name)
         if bat_dir is not None:
@@ -246,15 +264,37 @@ def _get_battery_info(
                     temp_c = round(tval / 10.0 if abs(tval) > 100 else tval, 1)
                 except ValueError:
                     pass
+            volt_raw = _read_text(bat_dir / "voltage_now")
+            voltage_v: float | None = None
+            if volt_raw and volt_raw.lstrip("-").isdigit():
+                voltage_v = round(abs(int(volt_raw)) / 1_000_000.0, 2)
+            pwr_raw = _read_text(bat_dir / "power_now")
+            cur_raw = _read_text(bat_dir / "current_now")
+            power_w: float | None = None
+            if pwr_raw and pwr_raw.lstrip("-").isdigit():
+                power_w = round(abs(int(pwr_raw)) / 1_000_000.0, 2)
+            elif cur_raw and cur_raw.lstrip("-").isdigit() and voltage_v is not None:
+                power_w = round((abs(int(cur_raw)) / 1_000_000.0) * voltage_v, 2)
+            cyc_raw = _read_text(bat_dir / "cycle_count")
+            cycle_count = int(cyc_raw) if cyc_raw and cyc_raw.isdigit() and int(cyc_raw) >= 0 else None
+
+            plugged_in = bool(plugged_sources) or status.lower() in {"charging", "full", "not charging"}
+            is_charging, charging_state = _format_charging_state(status, plugged_in)
             return {
                 "present": True,
                 "percent": percent,
                 "status": status,
-                "plugged": ", ".join(plugged_sources) if plugged_sources else ("Plugged" if status == "Charging" else "Battery"),
+                "is_charging": is_charging,
+                "plugged_in": plugged_in,
+                "charging_state": charging_state,
+                "plugged": ", ".join(plugged_sources) if plugged_sources else ("Plugged" if plugged_in else "Battery"),
                 "power_source": bat_dir.name,
                 "technology": tech,
                 "temperature_c": temp_c,
                 "health": health,
+                "voltage_v": voltage_v,
+                "power_w": power_w,
+                "cycle_count": cycle_count,
             }
 
     if is_termux():
@@ -265,15 +305,35 @@ def _get_battery_info(
                     [t_bat], text=True, timeout=1.5, stderr=subprocess.DEVNULL
                 )
                 data = json.loads(raw)
+                raw_status = str(data.get("status") or "Unknown").strip()
+                status_title = raw_status.replace("_", " ").title()
+                raw_plugged = str(data.get("plugged") or "UNPLUGGED").upper()
+                plug_map = {
+                    "PLUGGED_AC": "AC Charger",
+                    "PLUGGED_USB": "USB",
+                    "PLUGGED_WIRELESS": "Wireless",
+                    "UNPLUGGED": "Battery",
+                }
+                plugged_in = raw_plugged != "UNPLUGGED" or raw_status.upper() in {"CHARGING", "FULL"}
+                is_charging, charging_state = _format_charging_state(status_title, plugged_in)
+                cur_val = data.get("current")
+                current_ma = round(abs(float(cur_val)) / 1000.0, 1) if isinstance(cur_val, (int, float)) else None
                 return {
                     "present": True,
                     "percent": data.get("percentage"),
-                    "status": str(data.get("status") or "Unknown").title(),
-                    "plugged": str(data.get("plugged") or "Unknown"),
+                    "status": status_title,
+                    "is_charging": is_charging,
+                    "plugged_in": plugged_in,
+                    "charging_state": charging_state,
+                    "plugged": plug_map.get(raw_plugged, raw_plugged.title()),
                     "power_source": "Android Battery",
                     "technology": None,
                     "temperature_c": data.get("temperature"),
                     "health": str(data.get("health") or "").title() or None,
+                    "voltage_v": None,
+                    "power_w": None,
+                    "current_ma": current_ma,
+                    "cycle_count": None,
                 }
             except Exception:  # noqa: BLE001
                 pass
@@ -299,16 +359,23 @@ def _get_battery_info(
                     pct = None if sps.BatteryLifePercent == 255 else int(sps.BatteryLifePercent)
                     ac = sps.ACLineStatus == 1
                     charging = (sps.BatteryFlag & 8) != 0
-                    status = "Charging" if charging else ("AC / Full" if ac else "Discharging")
+                    status = "Charging" if charging else ("Full" if ac and pct == 100 else ("Not charging" if ac else "Discharging"))
+                    is_charging, charging_state = _format_charging_state(status, ac or charging)
                     return {
                         "present": True,
                         "percent": pct,
                         "status": status,
+                        "is_charging": is_charging,
+                        "plugged_in": bool(ac or charging),
+                        "charging_state": charging_state,
                         "plugged": "AC" if ac else "Battery",
                         "power_source": "System Battery",
                         "technology": None,
                         "temperature_c": None,
                         "health": None,
+                        "voltage_v": None,
+                        "power_w": None,
+                        "cycle_count": None,
                     }
         except Exception:  # noqa: BLE001
             pass
@@ -320,16 +387,24 @@ def _get_battery_info(
             )
             m = re.search(r"(\d+)%;\s*([^;]+)", out)
             if m:
-                plugged = "AC" if "AC Power" in out else "Battery"
+                plugged_in = "AC Power" in out
+                status = m.group(2).strip().title()
+                is_charging, charging_state = _format_charging_state(status, plugged_in)
                 return {
                     "present": True,
                     "percent": int(m.group(1)),
-                    "status": m.group(2).strip().title(),
-                    "plugged": plugged,
+                    "status": status,
+                    "is_charging": is_charging,
+                    "plugged_in": plugged_in,
+                    "charging_state": charging_state,
+                    "plugged": "AC" if plugged_in else "Battery",
                     "power_source": "InternalBattery",
                     "technology": None,
                     "temperature_c": None,
                     "health": None,
+                    "voltage_v": None,
+                    "power_w": None,
+                    "cycle_count": None,
                 }
         except Exception:  # noqa: BLE001
             pass
@@ -338,11 +413,17 @@ def _get_battery_info(
         "present": False,
         "percent": None,
         "status": "No battery detected (AC / Desktop)",
+        "is_charging": False,
+        "plugged_in": True,
+        "charging_state": "AC Power",
         "plugged": "AC",
         "power_source": None,
         "technology": None,
         "temperature_c": None,
         "health": None,
+        "voltage_v": None,
+        "power_w": None,
+        "cycle_count": None,
     }
 
 

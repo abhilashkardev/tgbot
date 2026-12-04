@@ -882,12 +882,47 @@ class TestWebServer(unittest.IsolatedAsyncioTestCase):
             )
             with patch("device.os.name", "posix"), patch("device.sys.platform", "linux"), patch(
                 "device.is_termux", return_value=True
-            ), patch("device._get_termux_cellular_info", return_value=("5G", "Jio")):
+            ), patch("device._get_termux_wifi_info", return_value=(False, None, None)), patch(
+                "device._get_termux_cellular_info", return_value=("5G", "Jio", True)
+            ):
                 net_5g = device._get_network_info(
                     "0.0.0.0", 8765, None, True, sys_net_dir=sys_net, proc_route_path=route
                 )
             self.assertEqual(net_5g["connection_type"], "5G")
             self.assertIn("Jio", net_5g["connection_detail"])
+
+            # 4. Termux with SELinux-blocked /sys/class/net and /proc/net/route
+            missing_net = root / "no_sys_net"
+            missing_route = root / "no_route"
+            with patch("device.os.name", "posix"), patch("device.sys.platform", "linux"), patch(
+                "device.is_termux", return_value=True
+            ), patch("device._list_interfaces_via_ip_cmd", return_value=[]), patch(
+                "device._default_route_interface", return_value="tun0"
+            ), patch("device._get_termux_wifi_info", return_value=(False, None, None)), patch(
+                "device._get_termux_cellular_info", return_value=("4G (LTE)", "Airtel", True)
+            ):
+                ctype, cdetail, _, vpn = device._detect_connection_type(
+                    [], "100.64.0.1", sys_net_dir=missing_net, proc_route_path=missing_route
+                )
+            self.assertEqual(ctype, "4G (LTE) + VPN")
+            self.assertIn("Airtel", cdetail or "")
+            self.assertTrue(vpn)
+
+            with patch("device.os.name", "posix"), patch("device.sys.platform", "linux"), patch(
+                "device.is_termux", return_value=True
+            ), patch("device._default_route_interface", return_value=None), patch(
+                "device._get_termux_wifi_info", return_value=(True, "192.168.1.50", "5 GHz · 866 Mbps")
+            ), patch(
+                "device._get_termux_cellular_info", return_value=("5G", "Jio", False)
+            ):
+                ctype_w, cdetail_w, _, vpn_w = device._detect_connection_type(
+                    [], "192.168.1.50", sys_net_dir=missing_net, proc_route_path=missing_route
+                )
+            self.assertEqual(ctype_w, "Wi-Fi")
+            self.assertEqual(cdetail_w, "5 GHz · 866 Mbps")
+            self.assertFalse(vpn_w)
+
+            self.assertEqual(device._normalize_cellular_gen("Unknown,NR"), "5G")
 
 
 if __name__ == "__main__":

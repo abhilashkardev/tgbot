@@ -379,21 +379,41 @@ _PHYSICAL_PRIORITY = {
 }
 
 
+_CELLULAR_GEN_RANK = {
+    "5G": 5,
+    "4G (LTE+)": 4,
+    "4G (LTE)": 4,
+    "3G (HSPA+)": 3,
+    "3G": 3,
+    "2G (EDGE)": 2,
+    "2G": 2,
+}
+
+
 def _normalize_cellular_gen(raw: str | None) -> str | None:
     if not raw:
         return None
+    best: str | None = None
+    best_rank = -1
     for part in re.split(r"[,;/|\s]+", str(raw).strip().upper()):
-        if part in _CELLULAR_GEN_MAP:
-            return _CELLULAR_GEN_MAP[part]
-        if "5G" in part or "NR" == part:
-            return "5G"
-        if "LTE" in part or "4G" in part:
-            return "4G (LTE)"
-        if "HSPA" in part or "UMTS" in part or "3G" in part:
-            return "3G"
-        if "EDGE" in part or "GPRS" in part or "2G" in part:
-            return "2G"
-    return None
+        if not part or part in {"UNKNOWN", "NONE", "NULL"}:
+            continue
+        matched = _CELLULAR_GEN_MAP.get(part)
+        if not matched:
+            if "5G" in part or part == "NR":
+                matched = "5G"
+            elif "LTE" in part or "4G" in part:
+                matched = "4G (LTE)"
+            elif "HSPA" in part or "UMTS" in part or "3G" in part:
+                matched = "3G"
+            elif "EDGE" in part or "GPRS" in part or "2G" in part:
+                matched = "2G"
+        if matched:
+            rank = _CELLULAR_GEN_RANK.get(matched, 1)
+            if rank > best_rank:
+                best = matched
+                best_rank = rank
+    return best
 
 
 def _classify_interface_type(name: str, sys_entry: Path | None = None) -> str:
@@ -427,6 +447,14 @@ def _classify_interface_type(name: str, sys_entry: Path | None = None) -> str:
     return "Other"
 
 
+def _find_android_tool(name: str) -> str | None:
+    found = shutil.which(name)
+    if found:
+        return found
+    sys_cand = Path("/system/bin") / name
+    return str(sys_cand) if sys_cand.is_file() else None
+
+
 def _default_route_interface(proc_route_path: Path = Path("/proc/net/route")) -> str | None:
     raw = _read_text(proc_route_path)
     if raw:
@@ -449,6 +477,19 @@ def _default_route_interface(proc_route_path: Path = Path("/proc/net/route")) ->
             candidates.sort(key=lambda x: x[0])
             return candidates[0][1]
 
+    ip_bin = _find_android_tool("ip")
+    if ip_bin:
+        for cmd in ([ip_bin, "route", "get", "1.1.1.1"], [ip_bin, "route", "show", "default"]):
+            try:
+                out = subprocess.check_output(
+                    cmd, text=True, timeout=1.5, stderr=subprocess.DEVNULL
+                )
+                m = re.search(r"\bdev\s+(\S+)", out)
+                if m:
+                    return m.group(1)
+            except Exception:  # noqa: BLE001
+                pass
+
     if sys.platform == "darwin":
         try:
             out = subprocess.check_output(
@@ -465,37 +506,76 @@ def _default_route_interface(proc_route_path: Path = Path("/proc/net/route")) ->
     return None
 
 
-def _get_termux_cellular_info() -> tuple[str | None, str | None]:
-    """Return (generation_label, operator_name) on Android Termux if available."""
+def _get_termux_wifi_info() -> tuple[bool, str | None, str | None]:
+    """Return (connected, wifi_ip, detail_label) using termux-wifi-connectioninfo if available."""
+    t_wifi = shutil.which("termux-wifi-connectioninfo")
+    if not t_wifi:
+        return False, None, None
+    try:
+        raw = subprocess.check_output(
+            [t_wifi], text=True, timeout=1.2, stderr=subprocess.DEVNULL
+        )
+        data = json.loads(raw)
+        state = str(data.get("supplicant_state") or "").upper()
+        wifi_ip = str(data.get("ip") or "").strip() or None
+        speed = data.get("link_speed_mbps")
+        freq = data.get("frequency_mhz")
+        connected = state == "COMPLETED" or (
+            bool(wifi_ip) and wifi_ip != "0.0.0.0" and isinstance(speed, (int, float)) and speed > 0
+        )
+        if not connected:
+            return False, None, None
+        parts: list[str] = []
+        if isinstance(freq, (int, float)) and freq > 0:
+            if freq >= 5925:
+                parts.append("6 GHz")
+            elif freq >= 4900:
+                parts.append("5 GHz")
+            elif freq >= 2400:
+                parts.append("2.4 GHz")
+        if isinstance(speed, (int, float)) and speed > 0:
+            parts.append(f"{int(speed)} Mbps")
+        return True, wifi_ip, " · ".join(parts) if parts else None
+    except Exception:  # noqa: BLE001
+        return False, None, None
+
+
+def _get_termux_cellular_info() -> tuple[str | None, str | None, bool | None]:
+    """Return (generation_label, operator_name, data_connected) on Android Termux."""
     gen: str | None = None
     operator: str | None = None
+    data_connected: bool | None = None
     t_tel = shutil.which("termux-telephony-deviceinfo")
     if t_tel:
         try:
             raw = subprocess.check_output(
-                [t_tel], text=True, timeout=1.5, stderr=subprocess.DEVNULL
+                [t_tel], text=True, timeout=1.2, stderr=subprocess.DEVNULL
             )
             data = json.loads(raw)
             gen = _normalize_cellular_gen(data.get("network_type"))
             op = str(data.get("network_operator_name") or "").strip()
             operator = op or None
+            ds = str(data.get("data_state") or "").strip().lower()
+            if ds:
+                data_connected = ds == "connected"
         except Exception:  # noqa: BLE001
             pass
-    if not gen:
-        getprop = shutil.which("getprop")
+    if not gen or not operator:
+        getprop = _find_android_tool("getprop")
         if getprop:
             for prop in ("gsm.network.type", "gsm.operator.alpha"):
                 try:
                     val = subprocess.check_output(
                         [getprop, prop], text=True, timeout=1.0, stderr=subprocess.DEVNULL
                     ).strip()
-                    if prop == "gsm.network.type":
+                    if prop == "gsm.network.type" and not gen:
                         gen = _normalize_cellular_gen(val)
-                    elif not operator and val and val.strip(","):
-                        operator = val.strip(",")
+                    elif prop == "gsm.operator.alpha" and not operator and val and val.strip(","):
+                        op_parts = [p.strip() for p in val.split(",") if p.strip()]
+                        operator = op_parts[0] if op_parts else None
                 except Exception:  # noqa: BLE001
                     pass
-    return gen, operator
+    return gen, operator, data_connected
 
 
 def _get_windows_connection_type() -> tuple[str | None, str | None]:
@@ -563,18 +643,44 @@ def _detect_connection_type(
 ) -> tuple[str, str | None, str | None, bool]:
     """Detect active host network connection type (Wi-Fi, Ethernet, 4G/5G, VPN, Offline)."""
     by_name = {it["name"]: it for it in interfaces}
+    default_iface = _default_route_interface(proc_route_path)
     vpn_active = any(
         it.get("type") == "VPN / Tunnel" and it.get("state") == "up"
         for it in interfaces
-    )
+    ) or (bool(default_iface) and _classify_interface_type(default_iface) == "VPN / Tunnel")
 
     if os.name == "nt":
         win_type, win_detail = _get_windows_connection_type()
         if win_type:
             return win_type, win_detail, None, vpn_active
 
-    default_iface = _default_route_interface(proc_route_path)
+    if is_termux():
+        wifi_conn, wifi_ip, wifi_detail = _get_termux_wifi_info()
+        cell_gen, cell_op, cell_data_conn = _get_termux_cellular_info()
+        def_type = (
+            (by_name[default_iface].get("type") if default_iface in by_name else _classify_interface_type(default_iface))
+            if default_iface
+            else None
+        )
+        if def_type == "Wi-Fi" or (wifi_conn and (def_type in {None, "VPN / Tunnel"} or wifi_ip == primary_ip)):
+            label = "Wi-Fi + VPN" if vpn_active else "Wi-Fi"
+            detail_parts = [p for p in (default_iface if def_type == "Wi-Fi" else None, wifi_detail) if p]
+            return label, " · ".join(detail_parts) if detail_parts else None, default_iface or "wlan0", vpn_active
+        if def_type == "Mobile Data" or cell_data_conn is True or (not wifi_conn and primary_ip and cell_gen):
+            base_label = cell_gen or "Mobile Data (4G/5G)"
+            label = f"{base_label} + VPN" if vpn_active else base_label
+            detail_parts = [p for p in (default_iface if def_type == "Mobile Data" else None, cell_op) if p]
+            return label, " · ".join(detail_parts) if detail_parts else None, default_iface, vpn_active
+        if def_type in {"Ethernet", "USB Tethering"}:
+            label = f"{def_type} + VPN" if vpn_active else def_type
+            return label, default_iface, default_iface, vpn_active
+
     chosen: dict[str, Any] | None = by_name.get(default_iface) if default_iface else None
+    if chosen is None and default_iface:
+        # Handle routes whose interface was returned by `ip route` when sysfs wasn't readable
+        def_type = _classify_interface_type(default_iface)
+        if def_type != "VPN / Tunnel":
+            chosen = {"name": default_iface, "type": def_type, "state": "up"}
 
     if chosen and chosen.get("type") == "VPN / Tunnel":
         underlying = [
@@ -610,7 +716,7 @@ def _detect_connection_type(
 
     details: list[str] = [iface_name]
     if base_type == "Mobile Data":
-        cell_gen, cell_op = _get_termux_cellular_info() if is_termux() else (None, None)
+        cell_gen, cell_op, _ = _get_termux_cellular_info() if is_termux() else (None, None, None)
         conn_label = cell_gen or "Mobile Data (4G/5G)"
         if cell_op:
             details.append(cell_op)
@@ -624,6 +730,44 @@ def _detect_connection_type(
         conn_label = f"{conn_label} + VPN"
 
     return conn_label, " · ".join(details), default_iface or iface_name, vpn_active
+
+
+def _list_interfaces_via_ip_cmd(net_stats: dict[str, tuple[int, int]]) -> list[dict[str, Any]]:
+    ip_bin = _find_android_tool("ip")
+    if not ip_bin:
+        return []
+    try:
+        out = subprocess.check_output(
+            [ip_bin, "-o", "link", "show"], text=True, timeout=1.5, stderr=subprocess.DEVNULL
+        )
+    except Exception:  # noqa: BLE001
+        return []
+    items: list[dict[str, Any]] = []
+    for line in out.splitlines():
+        m = re.match(r"^\d+:\s*([^:@]+)(?:@[^:]+)?:\s*<([^>]*)>(.*)$", line.strip())
+        if not m:
+            continue
+        name = m.group(1).strip()
+        flags = m.group(2)
+        rest = m.group(3)
+        mtu_m = re.search(r"\bmtu\s+(\d+)", rest)
+        mac_m = re.search(r"\blink/\S+\s+([0-9a-fA-F:]{17})", rest)
+        state = "up" if ("UP" in flags.split(",") or "state UP" in rest) else "down"
+        rx, tx = net_stats.get(name, (None, None))
+        items.append(
+            {
+                "name": name,
+                "type": _classify_interface_type(name),
+                "state": state,
+                "mac": mac_m.group(1) if mac_m else None,
+                "mtu": int(mtu_m.group(1)) if mtu_m else None,
+                "rx_bytes": rx,
+                "tx_bytes": tx,
+                "rx_human": format_bytes(rx) if rx is not None else None,
+                "tx_human": format_bytes(tx) if tx is not None else None,
+            }
+        )
+    return items
 
 
 def _get_network_info(
@@ -699,7 +843,9 @@ def _get_network_info(
                     "tx_human": format_bytes(tx) if tx is not None else None,
                 }
             )
-        interfaces.sort(key=lambda x: (x["name"] == "lo", x["state"] != "up", x["name"]))
+    if not interfaces and os.name != "nt":
+        interfaces = _list_interfaces_via_ip_cmd(net_stats)
+    interfaces.sort(key=lambda x: (x["name"] == "lo", x["state"] != "up", x["name"]))
 
     conn_type, conn_detail, default_iface, vpn_active = _detect_connection_type(
         interfaces,

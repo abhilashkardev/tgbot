@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+  <title>Telegram Personal Web</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body data-theme="ocean">
+  <!-- Ambient Liquid-Glass Backdrop -->
+  <div class="ambient-bg" aria-hidden="true">
+    <div class="orb orb-1"></div>
+    <div class="orb orb-2"></div>
+    <div class="orb orb-3"></div>
+    <div class="tg-pattern"></div>
+  </div>
+
+  <div id="app" class="app">
+    <!-- Floating Glass Sidebar -->
+    <aside id="sidebar" class="sidebar glass-panel">
+      <div class="sidebar-header">
+        <div class="me-pill">
+          <span id="conn-dot" class="dot offline" title="Connecting..."></span>
+          <div class="me-info">
+            <div id="me-name" class="me-name">Telegram Personal</div>
+            <div id="me-sub" class="me-sub">Loading...</div>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button id="btn-theme" class="icon-btn desktop-action" title="Switch Glass Wallpaper">◐</button>
+          <button id="btn-new-chat" class="icon-btn" title="New / Open Chat (@username or ID)">＋</button>
+          <button id="btn-refresh-chats" class="icon-btn" title="Refresh Chats">↻</button>
+          <button id="btn-file-manager" class="icon-btn desktop-action" title="File Manager & Device Setup">📁</button>
+          <button id="btn-device-info" class="icon-btn desktop-action" title="Device Information (Hardware, Storage, Battery, Network)">ⓘ</button>
+          <button id="btn-open-tools" class="icon-btn desktop-action" title="Tools, Reminders, Notes & Settings">⚙</button>
+          <button id="btn-logout" class="icon-btn hidden desktop-action" title="Lock / Logout">⎋</button>
+          <button id="btn-sidebar-more" class="icon-btn mobile-only" title="Menu">⋮</button>
+          <div id="sidebar-more-menu" class="more-menu glass-panel hidden">
+            <button type="button" id="sm-theme">◐ Switch Theme</button>
+            <button type="button" id="sm-files">📁 File Manager</button>
+            <button type="button" id="sm-device">📱 Device Info</button>
+            <button type="button" id="sm-tools">⚙ Tools &amp; Web Config</button>
+            <button type="button" id="sm-logout" class="hidden">⎋ Lock / Logout</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="search-wrap">
+        <div class="search-box">
+          <span class="search-ico">⌕</span>
+          <input id="global-search" type="search" placeholder="Search chats or archive (Enter)..." autocomplete="off" />
+        </div>
+      </div>
+
+      <div class="sidebar-tabs">
+        <button class="tab-btn active" data-tab="chats">Chats</button>
+        <button class="tab-btn" data-tab="deleted">Deleted</button>
+        <button class="tab-btn" data-tab="vo">View-Once</button>
+        <button class="tab-btn" data-tab="edits">Edits</button>
+      </div>
+
+      <div id="chat-filters" class="chat-filters">
+        <button class="filter-chip active" data-filter="all">All</button>
+        <button class="filter-chip" data-filter="user">DMs</button>
+        <button class="filter-chip" data-filter="group">Groups</button>
+        <button class="filter-chip" data-filter="channel">Channels</button>
+      </div>
+
+      <div id="sidebar-list" class="sidebar-list"></div>
+    </aside>
+
+    <!-- Main Chat Pane -->
+    <main id="main-pane" class="main-pane">
+      <div id="empty-state" class="empty-state">
+        <div class="empty-card glass-panel">
+          <div class="empty-icon">✦</div>
+          <h2>Telegram Personal Web</h2>
+          <p>Select a chat on the left to message in real time, browse archived DMs, recover deleted messages, or inspect captured view-once media.</p>
+          <div class="empty-stats" id="empty-stats"></div>
+        </div>
+      </div>
+
+      <section id="chat-view" class="chat-view hidden">
+        <!-- Frosted Glass Topics Drawer (for Forum / Sub-Group Supergroups) -->
+        <aside id="topics-drawer" class="topics-drawer hidden">
+          <div class="topics-head">
+            <span># Topics</span>
+            <button id="btn-close-topics" class="icon-btn small" title="Hide Topics">✕</button>
+          </div>
+          <div id="topics-list" class="topics-list"></div>
+        </aside>
+
+        <div id="chat-stage" class="chat-stage">
+          <!-- Floating Frosted Header -->
+          <header class="chat-header glass-bar">
+            <div class="chat-header-left">
+              <button id="btn-mobile-back" class="icon-btn mobile-only" title="Back">←</button>
+              <div id="chat-avatar" class="avatar"></div>
+              <div class="chat-title-wrap">
+                <div id="chat-title" class="chat-title">Chat</div>
+                <div id="chat-subtitle" class="chat-subtitle"></div>
+              </div>
+            </div>
+            <div class="chat-header-actions">
+              <button id="btn-toggle-topics" class="pill-btn hidden" title="Toggle Topics / Sub-Groups"># Topics</button>
+              <button id="btn-sync-chat" class="pill-btn desktop-action" title="Sync recent messages from Telegram">Sync</button>
+              <button id="btn-export-chat" class="pill-btn desktop-action" title="Export HTML transcript">Export</button>
+              <button id="btn-mute-chat" class="pill-btn desktop-action" title="Toggle mute/ignore">Mute</button>
+              <button id="btn-chat-more" class="icon-btn mobile-only" title="Chat Actions">⋮</button>
+              <div id="chat-more-menu" class="more-menu glass-panel hidden">
+                <button type="button" id="m-sync-chat">↻ Sync history</button>
+                <button type="button" id="m-export-chat">⬇ Export HTML</button>
+                <button type="button" id="m-mute-chat">🔇 Mute / Unmute</button>
+              </div>
+            </div>
+          </header>
+
+          <div id="drop-overlay" class="drop-overlay hidden">Drop file to send</div>
+
+          <div id="messages-scroll" class="messages-scroll">
+            <div id="load-older-wrap" class="load-older-wrap hidden">
+              <button id="btn-load-older" class="pill-btn glass-chip">Load older messages</button>
+            </div>
+            <div id="messages-list" class="messages-list"></div>
+          </div>
+
+          <!-- Floating Glass Composer -->
+          <div id="composer-wrap" class="composer-wrap">
+            <div id="composer-banner" class="composer-banner glass-bar hidden">
+              <div class="banner-text">
+                <span id="banner-label" class="banner-label"></span>
+                <span id="banner-preview" class="banner-preview"></span>
+              </div>
+              <button id="btn-cancel-banner" class="icon-btn small">✕</button>
+            </div>
+
+            <div id="attach-preview" class="attach-preview glass-bar hidden">
+              <span id="attach-name"></span>
+              <button id="btn-clear-attach" class="icon-btn small">✕</button>
+            </div>
+
+            <div id="emoji-bar" class="emoji-bar glass-bar hidden">
+              <span>😀</span><span>😂</span><span>❤️</span><span>🔥</span><span>👍</span>
+              <span>🙏</span><span>😍</span><span>😢</span><span>🤔</span><span>🎉</span>
+              <span>👀</span><span>✅</span><span>💯</span><span>🚀</span>
+            </div>
+
+            <form id="composer-form" class="composer-form glass-bar">
+              <input id="file-input" type="file" hidden />
+              <button type="button" id="btn-attach" class="icon-btn" title="Attach photo, video, or file">📎</button>
+              <button type="button" id="btn-emoji" class="icon-btn" title="Quick emoji">😊</button>
+              <textarea id="msg-input" rows="1" placeholder="Message... (Enter to send, Ctrl+V image)"></textarea>
+              <button type="submit" id="btn-send" class="send-btn" title="Send">➤</button>
+            </form>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Mobile Bottom Navigation Bar -->
+    <nav id="mobile-nav" class="mobile-nav glass-bar mobile-only" aria-label="Mobile Navigation">
+      <button type="button" class="mnav-btn active" data-mnav="chats">
+        <span class="mnav-ico">💬</span>
+        <span class="mnav-lbl">Chats</span>
+      </button>
+      <button type="button" class="mnav-btn" data-mnav="archive">
+        <span class="mnav-ico">🗂</span>
+        <span class="mnav-lbl">Archive</span>
+      </button>
+      <button type="button" class="mnav-btn" data-mnav="files">
+        <span class="mnav-ico">📁</span>
+        <span class="mnav-lbl">Files</span>
+      </button>
+      <button type="button" class="mnav-btn" data-mnav="device">
+        <span class="mnav-ico">📱</span>
+        <span class="mnav-lbl">Device</span>
+      </button>
+      <button type="button" class="mnav-btn" data-mnav="tools">
+        <span class="mnav-ico">⚙</span>
+        <span class="mnav-lbl">Tools</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Lightbox Modal -->
+  <div id="lightbox" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <img id="lightbox-img" alt="Preview" />
+  </div>
+
+  <!-- Tools / Settings Modal -->
+  <div id="tools-modal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-dialog glass-panel">
+      <div class="modal-head">
+        <h3>Personal Bot Tools & Settings</h3>
+        <button id="btn-close-tools" class="icon-btn">✕</button>
+      </div>
+      <div class="tools-tabs">
+        <button class="tool-tab active" data-tool="extract">t.me Extractor</button>
+        <button class="tool-tab" data-tool="reminders">Reminders</button>
+        <button class="tool-tab" data-tool="notes">Notes</button>
+        <button class="tool-tab" data-tool="settings">Settings</button>
+        <button class="tool-tab" data-tool="device">Device Info</button>
+        <button class="tool-tab" data-tool="files">Files</button>
+      </div>
+      <div id="tool-body" class="tool-body"></div>
+    </div>
+  </div>
+
+  <!-- Generic Info / History / New Chat Modal -->
+  <div id="info-modal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-dialog small glass-panel">
+      <div class="modal-head">
+        <h3 id="info-modal-title">Info</h3>
+        <button id="btn-close-info" class="icon-btn">✕</button>
+      </div>
+      <div id="info-modal-body" class="tool-body"></div>
+    </div>
+  </div>
+
+  <!-- Login / Auth Modal -->
+  <div id="auth-modal" class="modal hidden">
+    <div class="modal-backdrop auth-lock-backdrop"></div>
+    <div class="modal-dialog small glass-panel">
+      <div class="modal-head"><h3>🔒 Login to Telegram Web</h3></div>
+      <form id="auth-form" class="tool-body">
+        <div id="auth-creds-fields">
+          <p class="muted" style="margin:0 0 8px;">Sign in to access your chats and archive.</p>
+          <input id="auth-user-input" type="text" placeholder="Username" autocomplete="username" style="margin-bottom:8px;" />
+          <input id="auth-pass-input" type="password" placeholder="Password" autocomplete="current-password" />
+        </div>
+        <div id="auth-token-fields" class="hidden">
+          <p class="muted" style="margin:0 0 8px;">Enter your configured <code>WEB_TOKEN</code>.</p>
+          <input id="auth-token-input" type="password" placeholder="Token..." />
+        </div>
+        <div id="auth-error" class="auth-error hidden"></div>
+        <button type="submit" class="primary-btn" style="width:100%;text-align:center;">Sign In</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

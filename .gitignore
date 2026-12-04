@@ -1,0 +1,38 @@
+# Secrets & local runtime configuration
+config.json
+cloudflared.token
+*.json.tmp
+
+# Telegram session files
+*.session
+*.session-journal
+
+# Local SQLite database & WAL/SHM journals
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Archived media, exports & downloaded binaries
+media/
+exports/
+bin/
+
+# Python virtual environments & caches
+venv/
+.venv/
+env/
+__pycache__/
+*.py[cod]
+*.pyo
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+
+# OS & temporary files
+.DS_Store
+Thumbs.db
+*.tmp
+*.log

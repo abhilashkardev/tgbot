@@ -33,7 +33,7 @@ terms_already_accepted() {
 
 check_terms_early() {
   if terms_already_accepted; then
-    echo "[setup] Terms and Conditions already accepted."
+    ACCEPT_TERMS=1
     return 0
   fi
   if [ "$ACCEPT_TERMS" -eq 1 ]; then

@@ -15,7 +15,6 @@ for %%A in (%*) do (
 if exist "%PROJECT_DIR%config.json" (
     findstr /r /c:"\"terms_accepted\"[ ]*:[ ]*true" "%PROJECT_DIR%config.json" >nul 2>&1
     if !errorlevel! equ 0 (
-        echo [setup] Terms and Conditions already accepted.
         set "ACCEPT_TERMS=1"
     )
 )

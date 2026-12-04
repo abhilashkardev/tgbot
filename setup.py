@@ -34,6 +34,16 @@ SESSION_PATH = SCRIPT_DIR / "session.session"
 
 _PLACEHOLDER_API_HASHES = {"", "your_api_hash_here"}
 _PLACEHOLDER_PHONES = {"", "+12345678901"}
+_MAX_TELEGRAM_API_ID = 2_147_483_647
+
+
+def _is_valid_api_id(val: object) -> bool:
+    return (
+        isinstance(val, int)
+        and not isinstance(val, bool)
+        and 1 <= val <= _MAX_TELEGRAM_API_ID
+        and val != 123456
+    )
 
 
 def _prompt_value(
@@ -53,8 +63,7 @@ def _needs_telegram_setup(cfg: dict) -> bool:
     api_hash = str(cfg.get("api_hash") or "").strip()
     phone = str(cfg.get("phone") or "").strip()
     return (
-        not isinstance(api_id, int)
-        or api_id in (0, 123456)
+        not _is_valid_api_id(api_id)
         or api_hash in _PLACEHOLDER_API_HASHES
         or phone in _PLACEHOLDER_PHONES
     )
@@ -121,14 +130,17 @@ def configure_telegram_config(
         if not non_interactive:
             print("Configure Telegram API credentials (from https://my.telegram.org):")
             cur_id = str(cfg.get("api_id") or "")
-            if cur_id == "123456":
+            if not cur_id.isdigit() or not _is_valid_api_id(int(cur_id)):
                 cur_id = ""
             while True:
                 val = _prompt_value("Telegram api_id", cur_id, input_fn=input_fn)
-                if val.isdigit() and int(val) > 0:
+                if val.isdigit() and 1 <= int(val) <= _MAX_TELEGRAM_API_ID:
                     cfg["api_id"] = int(val)
                     break
-                print("Please enter a valid positive integer api_id.")
+                print(
+                    f"Invalid api_id (must be 1 to {_MAX_TELEGRAM_API_ID} from "
+                    "https://my.telegram.org, not your phone number)."
+                )
 
             cur_hash = str(cfg.get("api_hash") or "")
             if cur_hash in _PLACEHOLDER_API_HASHES:

@@ -44,6 +44,33 @@ class TestSetupScriptAndHelpers(unittest.TestCase):
             saved = json.loads(cfg_path.read_text(encoding="utf-8"))
             self.assertEqual(saved["api_id"], 987654)
 
+    def test_rejects_oversized_api_id_and_recovers_bad_config(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            cfg_path = base / "config.json"
+            # Simulate an existing broken config where phone was accidentally entered as api_id
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "api_id": 911845650043,
+                        "api_hash": "real_hash_xyz",
+                        "phone": "+919999888877",
+                        "forward_to": "me",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertTrue(
+                setup_mod._needs_telegram_setup(json.loads(cfg_path.read_text(encoding="utf-8")))
+            )
+            # Rejects > 2147483647 on first entry, then accepts valid 8-digit api_id
+            answers = iter(["911845650043", "24681357", "", "", "", ""])
+            cfg = setup_mod.configure_telegram_config(
+                config_path=cfg_path,
+                input_fn=lambda _p: next(answers),
+            )
+            self.assertEqual(cfg["api_id"], 24681357)
+
     def test_prompt_phone_number_country_code_and_number(self):
         # Country code without '+' + number with spaces
         ans1 = iter(["91", "99998 88877"])

@@ -2691,6 +2691,9 @@ async def main(cli_args: argparse.Namespace | None = None):
     if not api_id or not api_hash or not phone:
         log.error("config.json must include api_id, api_hash and phone.")
         raise SystemExit(1)
+    if not isinstance(api_id, int) or isinstance(api_id, bool) or not (1 <= api_id <= 2_147_483_647):
+        log.error("Invalid api_id in config.json (must be <= 2147483647). Run ./setup.sh --reconfigure.")
+        raise SystemExit(1)
 
     accepted, already = ensure_terms_accepted(cfg, config_path=CONFIG_PATH)
     if not accepted:

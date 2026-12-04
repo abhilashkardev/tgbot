@@ -37,6 +37,7 @@ from telethon.tl.types import (
 
 from db import ArchiverDB
 from exporter import write_export
+from fast_transfer import ensure_fast_aes, fast_download_media, fast_send_file
 from utils import (
     ensure_terms_accepted,
     extract_topic_id,
@@ -47,6 +48,8 @@ from utils import (
     parse_reminder_spec,
     parse_tg_links,
 )
+
+ensure_fast_aes()
 
 logging.basicConfig(format="%(message)s", level=logging.WARNING)
 log = logging.getLogger("archiver")
@@ -391,14 +394,18 @@ class Archiver:
         path: str | list[str],
         mtype: str | None,
         caption: str,
+        source_doc=None,
         **kwargs,
     ):
         cap = (caption or "")[:1024]
         async with self._outbound_guard(target, cap, has_media=True):
-            sent = await self.client.send_file(
+            sent = await fast_send_file(
+                self.client,
                 target,
                 path,
+                mtype=mtype,
                 caption=cap,
+                source_doc=source_doc,
                 supports_streaming=(mtype == "video"),
                 **kwargs,
             )
@@ -617,12 +624,12 @@ class Archiver:
             return mtype, str(target), info
 
         try:
-            downloaded = await self.client.download_media(msg, file=str(target))
+            downloaded = await fast_download_media(self.client, msg, target)
         except FloodWaitError as exc:
             log.debug("FloodWait %ss downloading media", exc.seconds)
             await asyncio.sleep(min(exc.seconds + 1, 60))
             try:
-                downloaded = await self.client.download_media(msg, file=str(target))
+                downloaded = await fast_download_media(self.client, msg, target)
             except Exception as exc2:  # noqa: BLE001
                 log.debug("download retry failed: %s", exc2)
                 return mtype, None, info
@@ -697,8 +704,33 @@ class Archiver:
         msg_text = getattr(msg, "text", None)
         if msg_text:
             caption = f"{caption}\n\n{msg_text}"
+        source_doc = getattr(msg, "document", None)
+        if (
+            isinstance(self.client, TelegramClient)
+            and not view_once
+            and not getattr(msg, "noforwards", False)
+            and getattr(msg, "media", None) is not None
+            and not isinstance(getattr(msg, "media", None), MessageMediaWebPage)
+        ):
+            try:
+                cap = caption[:1024]
+                async with self._outbound_guard(target, cap, has_media=True):
+                    sent = await self.client.send_file(
+                        target,
+                        msg.media,
+                        caption=cap,
+                        supports_streaming=(mtype == "video"),
+                    )
+                    self._track_bot_msg(sent)
+                log.debug("server-forwarded %s", mtype)
+                return True
+            except Exception:  # noqa: BLE001
+                pass
+
         try:
-            await self._send_media_file(target, path, mtype, caption)
+            await self._send_media_file(
+                target, path, mtype, caption, source_doc=source_doc
+            )
             log.debug("forwarded %s", mtype)
             return True
         except Exception as exc:  # noqa: BLE001
@@ -787,22 +819,36 @@ class Archiver:
         msgs = await self._fetch_album_messages(fetch_entity, target_msg)
         folder = self.chat_folder(source_id, subfolder="extracted")
 
-        downloaded_paths: list[str] = []
-        downloaded_types: list[str] = []
-        captions: list[str] = []
-        skipped_oversize = False
-        for m in msgs:
-            if getattr(m, "text", None):
-                captions.append(m.text)
+        dl_sem = asyncio.Semaphore(3)
+
+        async def _dl_item(m):
             media = getattr(m, "media", None)
             if media is None or isinstance(media, MessageMediaWebPage):
+                return None
+            async with dl_sem:
+                mtype, downloaded, info = await self._download_msg_media(
+                    m, source_id, folder, limit_mb=self.max_extract_mb
+                )
+            return mtype, downloaded, info, getattr(m, "document", None)
+
+        captions: list[str] = [getattr(m, "text", "") for m in msgs if getattr(m, "text", None)]
+        if len(msgs) > 1:
+            dl_results = await asyncio.gather(*[_dl_item(m) for m in msgs])
+        else:
+            dl_results = [await _dl_item(m) for m in msgs]
+
+        downloaded_paths: list[str] = []
+        downloaded_types: list[str] = []
+        downloaded_docs: list = []
+        skipped_oversize = False
+        for res in dl_results:
+            if res is None:
                 continue
-            mtype, downloaded, info = await self._download_msg_media(
-                m, source_id, folder, limit_mb=self.max_extract_mb
-            )
+            mtype, downloaded, info, src_doc = res
             if downloaded:
                 downloaded_paths.append(downloaded)
                 downloaded_types.append(mtype or "media")
+                downloaded_docs.append(src_doc)
             elif info.get("skipped_oversize"):
                 skipped_oversize = True
 
@@ -830,7 +876,11 @@ class Archiver:
         try:
             if len(downloaded_paths) == 1:
                 await self._send_media_file(
-                    dest, downloaded_paths[0], downloaded_types[0], caption
+                    dest,
+                    downloaded_paths[0],
+                    downloaded_types[0],
+                    caption,
+                    source_doc=downloaded_docs[0],
                 )
             else:
                 album_mtype = "video" if "video" in downloaded_types else None
@@ -2652,6 +2702,7 @@ async def run_web_only(cli_args: argparse.Namespace):
     from web import create_configured_web_server
 
     cfg = load_config() if CONFIG_PATH.exists() else {}
+    ensure_fast_aes()
     db = ArchiverDB(str(SCRIPT_DIR / "archive.db"))
     arch = Archiver(None, db, cfg)
     arch.cleanup_expired_media()
@@ -2703,6 +2754,7 @@ async def main(cli_args: argparse.Namespace | None = None):
     else:
         log.info("Terms and Conditions accepted.")
 
+    ensure_fast_aes()
     db = ArchiverDB(str(SCRIPT_DIR / "archive.db"))
     client = TelegramClient(
         str(SESSION_PATH),

@@ -380,8 +380,6 @@ def setup_device_permissions(
                     p.exists() and os.access(p, os.R_OK | os.X_OK)
                     for p in (Path.home() / "storage" / "shared", Path("/sdcard"), Path("/storage/emulated/0"))
                 )
-            elif not non_interactive:
-                print("[setup] Note: Run 'termux-setup-storage' to grant Android shared storage access.")
         status["storage_ready"] = shared_ok
         status["termux_api_installed"] = bool(shutil.which("termux-battery-status"))
 

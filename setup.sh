@@ -246,20 +246,11 @@ if [ "$IS_TERMUX" -eq 1 ]; then
       run_with_bar pkg install -y "${TERMUX_EXTRA_PKGS[@]}" || true
     fi
   fi
-  if command -v termux-battery-status >/dev/null 2>&1; then
-    if ! "$VENV_PY" -c 'import subprocess; r=subprocess.run(["termux-battery-status"], capture_output=True, timeout=2); raise SystemExit(0 if (r.returncode==0 and r.stdout.strip()) else 1)' >/dev/null 2>&1; then
-      if [ "$NON_INTERACTIVE" -eq 0 ]; then
-        echo "[setup] Note: Install the Termux:API Android app (from F-Droid/GitHub) for live battery & 5G/Wi-Fi details."
-      fi
-    fi
-  fi
   if [ ! -r "$HOME/storage/shared" ] && [ ! -r "/sdcard" ]; then
     if command -v termux-setup-storage >/dev/null 2>&1; then
       if [ "$NON_INTERACTIVE" -eq 0 ]; then
         echo "[setup] Requesting Android storage permission for Termux..."
         termux-setup-storage || true
-      else
-        echo "[setup] Note: Run 'termux-setup-storage' in Termux to grant Android shared storage access."
       fi
     fi
   fi

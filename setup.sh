@@ -19,11 +19,67 @@ if [ -n "${TERMUX_VERSION:-}" ] || [[ "${PREFIX:-}" == *"com.termux"* ]]; then
 fi
 
 NON_INTERACTIVE=0
+ACCEPT_TERMS=0
 for arg in "$@"; do
   case "$arg" in
     -y|--non-interactive) NON_INTERACTIVE=1 ;;
+    --accept-terms) ACCEPT_TERMS=1 ;;
   esac
 done
+
+terms_already_accepted() {
+  [ -f "$PROJECT_DIR/config.json" ] && grep -Eq '"terms_accepted"[[:space:]]*:[[:space:]]*true' "$PROJECT_DIR/config.json"
+}
+
+check_terms_early() {
+  if terms_already_accepted; then
+    echo "[setup] Terms and Conditions already accepted."
+    return 0
+  fi
+  if [ "$ACCEPT_TERMS" -eq 1 ]; then
+    return 0
+  fi
+  if [ "$NON_INTERACTIVE" -eq 1 ]; then
+    echo "Terms & Conditions not accepted. Run setup interactively to accept." >&2
+    exit 1
+  fi
+  cat <<'EOF'
+==================== TERMS & CONDITIONS ====================
+1. No Telegram Affiliation:
+   This bot is an independent tool and is NOT affiliated with,
+   endorsed by, sponsored by, or connected to Telegram LLC /
+   Telegram FZ-LLC in any way.
+2. User Responsibility:
+   Use this software only on your own account and ensure you
+   comply with Telegram's Terms of Service and applicable laws.
+3. Local Data & Privacy:
+   Archived data, media, and credentials are stored locally on
+   your device. You are responsible for keeping them secure.
+4. No Warranty:
+   Provided "as is" without warranty of any kind. The author
+   is not liable for account limits, bans, or data loss.
+============================================================
+EOF
+  local ans=""
+  read -r -p "Do you accept these Terms & Conditions? (yes/no): " ans || {
+    echo ""
+    echo "Terms & Conditions declined. Exiting."
+    exit 1
+  }
+  ans="$(printf '%s' "$ans" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+  case "$ans" in
+    y|yes)
+      ACCEPT_TERMS=1
+      return 0
+      ;;
+    *)
+      echo "Terms & Conditions declined. Exiting."
+      exit 1
+      ;;
+  esac
+}
+
+check_terms_early
 
 run_with_bar() {
   local log_file
@@ -193,4 +249,7 @@ if [ "$IS_TERMUX" -eq 1 ]; then
   fi
 fi
 
+if [ "$ACCEPT_TERMS" -eq 1 ]; then
+  exec "$VENV_PY" "$PROJECT_DIR/setup.py" --accept-terms "$@"
+fi
 exec "$VENV_PY" "$PROJECT_DIR/setup.py" "$@"

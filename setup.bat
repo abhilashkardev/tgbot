@@ -4,6 +4,54 @@ setlocal enabledelayedexpansion
 set "PROJECT_DIR=%~dp0"
 cd /d "%PROJECT_DIR%"
 
+set "NON_INTERACTIVE=0"
+set "ACCEPT_TERMS=0"
+for %%A in (%*) do (
+    if /i "%%~A"=="-y" set "NON_INTERACTIVE=1"
+    if /i "%%~A"=="--non-interactive" set "NON_INTERACTIVE=1"
+    if /i "%%~A"=="--accept-terms" set "ACCEPT_TERMS=1"
+)
+
+if exist "%PROJECT_DIR%config.json" (
+    findstr /r /c:"\"terms_accepted\"[ ]*:[ ]*true" "%PROJECT_DIR%config.json" >nul 2>&1
+    if !errorlevel! equ 0 (
+        echo [setup] Terms and Conditions already accepted.
+        set "ACCEPT_TERMS=1"
+    )
+)
+
+if "!ACCEPT_TERMS!"=="0" (
+    if "!NON_INTERACTIVE!"=="1" (
+        echo Terms ^& Conditions not accepted. Run setup interactively to accept.
+        exit /b 1
+    )
+    echo ==================== TERMS ^& CONDITIONS ====================
+    echo 1. No Telegram Affiliation:
+    echo    This bot is an independent tool and is NOT affiliated with,
+    echo    endorsed by, sponsored by, or connected to Telegram LLC /
+    echo    Telegram FZ-LLC in any way.
+    echo 2. User Responsibility:
+    echo    Use this software only on your own account and ensure you
+    echo    comply with Telegram's Terms of Service and applicable laws.
+    echo 3. Local Data ^& Privacy:
+    echo    Archived data, media, and credentials are stored locally on
+    echo    your device. You are responsible for keeping them secure.
+    echo 4. No Warranty:
+    echo    Provided "as is" without warranty of any kind. The author
+    echo    is not liable for account limits, bans, or data loss.
+    echo ============================================================
+    set "TERMS_ANS="
+    set /p "TERMS_ANS=Do you accept these Terms & Conditions? (yes/no): "
+    if /i "!TERMS_ANS!"=="y" (
+        set "ACCEPT_TERMS=1"
+    ) else if /i "!TERMS_ANS!"=="yes" (
+        set "ACCEPT_TERMS=1"
+    ) else (
+        echo Terms ^& Conditions declined. Exiting.
+        exit /b 1
+    )
+)
+
 set "VENV_PY=%PROJECT_DIR%venv\Scripts\python.exe"
 set "SYS_PY="
 set "SYS_PY_ARG="
@@ -57,7 +105,11 @@ if errorlevel 1 (
 
 if not exist "%PROJECT_DIR%media" mkdir "%PROJECT_DIR%media"
 
-"%VENV_PY%" "%PROJECT_DIR%setup.py" %*
+if "!ACCEPT_TERMS!"=="1" (
+    "%VENV_PY%" "%PROJECT_DIR%setup.py" --accept-terms %*
+) else (
+    "%VENV_PY%" "%PROJECT_DIR%setup.py" %*
+)
 exit /b %errorlevel%
 
 :find_python

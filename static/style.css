@@ -1259,6 +1259,7 @@ html, body {
 .fm-card .fm-ico { font-size: 2rem; width: auto; }
 .fm-card .fm-name { width: 100%; font-size: 0.8rem; }
 .fm-card-check { position: absolute; top: 6px; left: 6px; }
+.fm-card-dl { position: absolute; top: 5px; right: 34px; }
 .fm-card-more { position: absolute; top: 5px; right: 5px; }
 
 .fm-footer {

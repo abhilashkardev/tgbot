@@ -325,6 +325,8 @@ class TestFileManagerWebAPI(unittest.IsolatedAsyncioTestCase):
         self.assertIn(b".fm-shell", css_b)
         self.assertIn(b"/api/files/setup", js_b)
         self.assertIn(b"detectBrowserDevice", js_b)
+        self.assertIn(b"fm-btn-select-all", js_b)
+        self.assertIn(b"fm-btn-dl-sel", js_b)
 
 
 if __name__ == "__main__":

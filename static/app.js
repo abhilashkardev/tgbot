@@ -1561,6 +1561,7 @@
           return `
             <div class="fm-card ${sel}" data-path="${esc(it.path)}" data-dir="${it.is_dir ? "1" : "0"}">
               <input type="checkbox" class="fm-card-check fm-sel-cb" data-path="${esc(it.path)}" ${checked} />
+              ${!it.is_dir ? `<button class="icon-btn small fm-card-dl fm-act-dl" data-path="${esc(it.path)}" title="Download">⬇</button>` : ""}
               <button class="icon-btn small fm-card-more fm-act-menu" data-path="${esc(it.path)}" title="Actions">⋯</button>
               <div class="fm-ico">${fileIcon(it)}</div>
               <div class="fm-name" title="${esc(it.name)}">${esc(it.name)}</div>
@@ -1598,7 +1599,9 @@
       })
       .join("");
 
+    const items = listing?.items || [];
     const selCount = fm.selected.size;
+    const allSelected = items.length > 0 && items.every((it) => fm.selected.has(it.path));
     const clipInfo = fm.clipboard;
 
     body.innerHTML = `
@@ -1649,6 +1652,7 @@
                   <option value="type" ${fm.sortBy === "type" ? "selected" : ""}>Type</option>
                 </select>
                 <button id="fm-btn-hidden" class="pill-btn ${fm.showHidden ? "active" : ""}" title="Toggle hidden files">👁</button>
+                ${items.length > 0 ? `<button id="fm-btn-select-all" class="pill-btn ${allSelected ? "active" : ""}" title="Select or deselect all items in this folder">${allSelected ? "☑ Deselect All" : "☑ Select All"}</button>` : ""}
                 ${listing?.can_write ? `<button id="fm-btn-mkdir" class="pill-btn">+ Folder</button>` : ""}
                 ${listing?.can_write ? `<button id="fm-btn-upload" class="pill-btn">⬆ Upload</button><input id="fm-upload-input" type="file" multiple hidden />` : ""}
                 ${clipInfo && listing?.can_write ? `<button id="fm-btn-paste" class="pill-btn active">📋 Paste (${clipInfo.paths.length})</button>` : ""}
@@ -1666,6 +1670,7 @@
                 <div class="fm-sel-bar">
                   ${selCount > 0 ? `
                     <span><b>${selCount}</b> selected</span>
+                    <button id="fm-btn-dl-sel" class="pill-btn">⬇ Download</button>
                     <button id="fm-btn-zip" class="pill-btn">📦 Zip</button>
                     ${listing?.can_write ? `<button id="fm-btn-copy-sel" class="pill-btn">Copy</button><button id="fm-btn-move-sel" class="pill-btn">Move</button>` : ""}
                     ${listing?.can_delete ? `<button id="fm-btn-del-sel" class="pill-btn">🗑 Delete</button>` : ""}
@@ -1900,9 +1905,22 @@
     body.querySelectorAll(".fm-act-dl").forEach((btn) => {
       btn.onclick = (ev) => {
         ev.stopPropagation();
-        window.open(`/api/files/raw?path=${encodeURIComponent(btn.dataset.path)}&download=1`, "_blank");
+        const item = itemsByPath.get(btn.dataset.path);
+        triggerFileDownload(btn.dataset.path, item?.name);
       };
     });
+
+    const selectAllBtn = $("fm-btn-select-all");
+    if (selectAllBtn) {
+      selectAllBtn.onclick = () => {
+        if (allSelected) {
+          for (const it of items) fm.selected.delete(it.path);
+        } else {
+          for (const it of items) fm.selected.add(it.path);
+        }
+        renderFileManager(body);
+      };
+    }
 
     body.querySelectorAll(".fm-act-menu").forEach((btn) => {
       btn.onclick = (ev) => {
@@ -1918,6 +1936,21 @@
       clearSelBtn.onclick = () => {
         fm.selected.clear();
         renderFileManager(body);
+      };
+    }
+    const dlSelBtn = $("fm-btn-dl-sel");
+    if (dlSelBtn) {
+      dlSelBtn.onclick = () => {
+        const selectedPaths = [...fm.selected];
+        if (!selectedPaths.length) return;
+        if (selectedPaths.length === 1) {
+          const single = itemsByPath.get(selectedPaths[0]);
+          if (single && !single.is_dir) {
+            triggerFileDownload(single.path, single.name);
+            return;
+          }
+        }
+        downloadPathsAsZip(selectedPaths);
       };
     }
     const zipBtn = $("fm-btn-zip");
@@ -1960,6 +1993,15 @@
         }
       };
     }
+  }
+
+  function triggerFileDownload(filePath, fileName) {
+    const a = document.createElement("a");
+    a.href = `/api/files/raw?path=${encodeURIComponent(filePath)}&download=1`;
+    a.download = fileName || filePath.split(/[\\/]/).pop() || "download";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
   }
 
   async function downloadPathsAsZip(paths) {

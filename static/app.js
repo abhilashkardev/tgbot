@@ -1270,7 +1270,7 @@
           (iface) => `
           <div class="dev-iface">
             <div class="dev-iface-top">
-              <span>${esc(iface.name)}${iface.mac ? ` · ${esc(iface.mac)}` : ""}</span>
+              <span>${esc(iface.name)}${iface.type ? ` · ${esc(iface.type)}` : ""}${iface.mac ? ` · ${esc(iface.mac)}` : ""}</span>
               <span class="dev-pill ${iface.state === "up" ? "up" : ""}">${esc(iface.state)}</span>
             </div>
             ${
@@ -1283,8 +1283,13 @@
         .join("");
 
       const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+      const connTypeMap = { wifi: "Wi-Fi", ethernet: "Ethernet", cellular: "Cellular", bluetooth: "Bluetooth", wimax: "WiMAX", none: "Offline" };
+      const browserNetParts = [];
+      if (conn?.type && connTypeMap[conn.type]) browserNetParts.push(connTypeMap[conn.type]);
+      if (conn?.effectiveType) browserNetParts.push(conn.effectiveType.toUpperCase());
+      if (conn?.downlink) browserNetParts.push(`${conn.downlink} Mbps`);
       const browserNet = conn
-        ? `${conn.effectiveType || "unknown"}${conn.downlink ? ` · ${conn.downlink} Mbps` : ""}`
+        ? (browserNetParts.join(" · ") || "Online")
         : navigator.onLine
           ? "Online"
           : "Offline";
@@ -1330,7 +1335,9 @@
           </div>
 
           <div class="dev-card">
-            <div class="dev-card-title"><span>🌐 Network</span><span>${net.telegram_online ? "Telegram Online" : "Offline"}</span></div>
+            <div class="dev-card-title"><span>🌐 Network</span><span>${esc(net.connection_type || (net.telegram_online ? "Online" : "Offline"))}</span></div>
+            ${kv("Connection Type", net.connection_detail ? `${net.connection_type} (${net.connection_detail})` : (net.connection_type || "Unknown"))}
+            ${kv("Telegram", net.telegram_online ? "Online" : "Offline")}
             ${kv("Primary IP", net.primary_ip || "Unavailable")}
             ${net.ips?.length ? kv("IP Addresses", net.ips.join(", ")) : ""}
             ${kv("Web Server", `${net.web_host}:${net.web_port}`)}

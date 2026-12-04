@@ -767,6 +767,8 @@ class TestWebServer(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["network"]["web_port"], self.port)
         self.assertEqual(data["network"]["tunnel_url"], "https://demo-device-test.trycloudflare.com")
         self.assertTrue(data["network"]["telegram_online"])
+        self.assertIn("connection_type", data["network"])
+        self.assertTrue(bool(data["network"]["connection_type"]))
 
         # Auth guard applies to /api/device when token/credentials are active
         self.web.token = "secret-dev-token"
@@ -789,6 +791,7 @@ class TestWebServer(unittest.IsolatedAsyncioTestCase):
         self.assertIn(b'data-tool="device"', html_b)
         self.assertIn(b".dev-card", css_b)
         self.assertIn(b"/api/device", js_b)
+        self.assertIn(b"Connection Type", js_b)
 
     async def test_device_info_battery_sysfs_parser(self):
         import device
@@ -816,6 +819,75 @@ class TestWebServer(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(res["plugged"], "AC0")
             self.assertEqual(res["temperature_c"], 32.5)
             self.assertEqual(res["health"], "Good")
+
+    async def test_device_network_connection_type_variants(self):
+        from unittest.mock import patch
+        import device
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            sys_net = root / "net"
+            sys_net.mkdir()
+
+            # 1. Wi-Fi default route + active Tailscale VPN
+            wlan = sys_net / "wlan0"
+            (wlan / "wireless").mkdir(parents=True)
+            (wlan / "operstate").write_text("up\n", encoding="utf-8")
+            ts = sys_net / "tailscale0"
+            ts.mkdir()
+            (ts / "operstate").write_text("up\n", encoding="utf-8")
+            route = root / "route"
+            route.write_text(
+                "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\n"
+                "tailscale0\t00000000\t00000000\t0003\t0\t0\t5\n"
+                "wlan0\t00000000\t0101A8C0\t0003\t0\t0\t600\n",
+                encoding="utf-8",
+            )
+            with patch("device.os.name", "posix"), patch("device.sys.platform", "linux"):
+                net_wifi = device._get_network_info(
+                    "0.0.0.0", 8765, None, True, sys_net_dir=sys_net, proc_route_path=route
+                )
+            self.assertEqual(net_wifi["connection_type"], "Wi-Fi + VPN")
+            self.assertTrue(net_wifi["vpn_active"])
+
+            # 2. Wired Ethernet with link speed
+            eth = sys_net / "enp3s0"
+            eth.mkdir()
+            (eth / "operstate").write_text("up\n", encoding="utf-8")
+            (eth / "type").write_text("1\n", encoding="utf-8")
+            (eth / "speed").write_text("1000\n", encoding="utf-8")
+            (wlan / "operstate").write_text("down\n", encoding="utf-8")
+            (ts / "operstate").write_text("down\n", encoding="utf-8")
+            route.write_text(
+                "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\n"
+                "enp3s0\t00000000\t0101A8C0\t0003\t0\t0\t100\n",
+                encoding="utf-8",
+            )
+            with patch("device.os.name", "posix"), patch("device.sys.platform", "linux"):
+                net_eth = device._get_network_info(
+                    "0.0.0.0", 8765, None, True, sys_net_dir=sys_net, proc_route_path=route
+                )
+            self.assertEqual(net_eth["connection_type"], "Ethernet")
+            self.assertIn("1000 Mbps", net_eth["connection_detail"])
+
+            # 3. Mobile Data 5G on Termux
+            cell = sys_net / "rmnet_data0"
+            cell.mkdir()
+            (cell / "operstate").write_text("up\n", encoding="utf-8")
+            (eth / "operstate").write_text("down\n", encoding="utf-8")
+            route.write_text(
+                "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\n"
+                "rmnet_data0\t00000000\t00000000\t0003\t0\t0\t50\n",
+                encoding="utf-8",
+            )
+            with patch("device.os.name", "posix"), patch("device.sys.platform", "linux"), patch(
+                "device.is_termux", return_value=True
+            ), patch("device._get_termux_cellular_info", return_value=("5G", "Jio")):
+                net_5g = device._get_network_info(
+                    "0.0.0.0", 8765, None, True, sys_net_dir=sys_net, proc_route_path=route
+                )
+            self.assertEqual(net_5g["connection_type"], "5G")
+            self.assertIn("Jio", net_5g["connection_detail"])
 
 
 if __name__ == "__main__":

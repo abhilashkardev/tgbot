@@ -346,11 +346,293 @@ def _get_battery_info(
     }
 
 
+_CELLULAR_GEN_MAP = {
+    "NR": "5G",
+    "NR_NSA": "5G",
+    "NR_SA": "5G",
+    "5G": "5G",
+    "LTE": "4G (LTE)",
+    "LTE_CA": "4G (LTE+)",
+    "LTE+": "4G (LTE+)",
+    "4G": "4G (LTE)",
+    "HSPAP": "3G (HSPA+)",
+    "HSPA+": "3G (HSPA+)",
+    "HSPA": "3G",
+    "HSDPA": "3G",
+    "HSUPA": "3G",
+    "UMTS": "3G",
+    "EVDO": "3G",
+    "3G": "3G",
+    "EDGE": "2G (EDGE)",
+    "GPRS": "2G",
+    "CDMA": "2G",
+    "1XRTT": "2G",
+    "GSM": "2G",
+    "2G": "2G",
+}
+
+_PHYSICAL_PRIORITY = {
+    "Wi-Fi": 0,
+    "Ethernet": 1,
+    "Mobile Data": 2,
+    "USB Tethering": 3,
+}
+
+
+def _normalize_cellular_gen(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    for part in re.split(r"[,;/|\s]+", str(raw).strip().upper()):
+        if part in _CELLULAR_GEN_MAP:
+            return _CELLULAR_GEN_MAP[part]
+        if "5G" in part or "NR" == part:
+            return "5G"
+        if "LTE" in part or "4G" in part:
+            return "4G (LTE)"
+        if "HSPA" in part or "UMTS" in part or "3G" in part:
+            return "3G"
+        if "EDGE" in part or "GPRS" in part or "2G" in part:
+            return "2G"
+    return None
+
+
+def _classify_interface_type(name: str, sys_entry: Path | None = None) -> str:
+    low = name.lower()
+    if low == "lo" or low.startswith("loop"):
+        return "Loopback"
+    if sys_entry is not None:
+        if (sys_entry / "wireless").exists() or (sys_entry / "phy80211").exists():
+            return "Wi-Fi"
+        uevent = (_read_text(sys_entry / "uevent") or "").lower()
+        if "devtype=wlan" in uevent:
+            return "Wi-Fi"
+        if "devtype=wwan" in uevent:
+            return "Mobile Data"
+        if "devtype=gadget" in uevent:
+            return "USB Tethering"
+    if low.startswith(("wl", "wlan", "wifi", "ath", "ra")):
+        return "Wi-Fi"
+    if low.startswith(("rmnet", "ccmni", "wwan", "wwp", "qmi", "cdc_mbim")):
+        return "Mobile Data"
+    if low.startswith(("usb", "rndis", "ncm", "ecm")):
+        return "USB Tethering"
+    if low.startswith(("tailscale", "tun", "tap", "wg", "utun", "ppp")):
+        return "VPN / Tunnel"
+    if low.startswith(("br", "virbr", "docker", "veth", "cni", "podman")):
+        return "Virtual / Bridge"
+    if low.startswith(("en", "eth", "em", "eno", "ens", "enp")):
+        return "Ethernet"
+    if sys_entry is not None and _read_text(sys_entry / "type") == "1":
+        return "Ethernet"
+    return "Other"
+
+
+def _default_route_interface(proc_route_path: Path = Path("/proc/net/route")) -> str | None:
+    raw = _read_text(proc_route_path)
+    if raw:
+        candidates: list[tuple[int, str]] = []
+        for line in raw.splitlines()[1:]:
+            cols = line.split()
+            if len(cols) < 7:
+                continue
+            iface, dest, _, flags_hex = cols[0], cols[1], cols[2], cols[3]
+            if dest != "00000000":
+                continue
+            try:
+                flags = int(flags_hex, 16)
+                metric = int(cols[6]) if cols[6].isdigit() else 0
+            except ValueError:
+                continue
+            if (flags & 0x3) == 0x3:  # RTF_UP | RTF_GATEWAY
+                candidates.append((metric, iface))
+        if candidates:
+            candidates.sort(key=lambda x: x[0])
+            return candidates[0][1]
+
+    if sys.platform == "darwin":
+        try:
+            out = subprocess.check_output(
+                ["route", "-n", "get", "default"],
+                text=True,
+                timeout=1.5,
+                stderr=subprocess.DEVNULL,
+            )
+            m = re.search(r"interface:\s*(\S+)", out)
+            if m:
+                return m.group(1)
+        except Exception:  # noqa: BLE001
+            pass
+    return None
+
+
+def _get_termux_cellular_info() -> tuple[str | None, str | None]:
+    """Return (generation_label, operator_name) on Android Termux if available."""
+    gen: str | None = None
+    operator: str | None = None
+    t_tel = shutil.which("termux-telephony-deviceinfo")
+    if t_tel:
+        try:
+            raw = subprocess.check_output(
+                [t_tel], text=True, timeout=1.5, stderr=subprocess.DEVNULL
+            )
+            data = json.loads(raw)
+            gen = _normalize_cellular_gen(data.get("network_type"))
+            op = str(data.get("network_operator_name") or "").strip()
+            operator = op or None
+        except Exception:  # noqa: BLE001
+            pass
+    if not gen:
+        getprop = shutil.which("getprop")
+        if getprop:
+            for prop in ("gsm.network.type", "gsm.operator.alpha"):
+                try:
+                    val = subprocess.check_output(
+                        [getprop, prop], text=True, timeout=1.0, stderr=subprocess.DEVNULL
+                    ).strip()
+                    if prop == "gsm.network.type":
+                        gen = _normalize_cellular_gen(val)
+                    elif not operator and val and val.strip(","):
+                        operator = val.strip(",")
+                except Exception:  # noqa: BLE001
+                    pass
+    return gen, operator
+
+
+def _get_windows_connection_type() -> tuple[str | None, str | None]:
+    try:
+        ps_cmd = (
+            "Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | "
+            "Sort-Object RouteMetric | Select-Object -First 1 InterfaceIndex | "
+            "ForEach-Object { Get-NetAdapter -InterfaceIndex $_.InterfaceIndex -ErrorAction SilentlyContinue | "
+            "Select-Object Name,InterfaceDescription,LinkSpeed,NdisPhysicalMedium | ConvertTo-Json -Compress }"
+        )
+        raw = subprocess.check_output(
+            ["powershell", "-NoProfile", "-Command", ps_cmd],
+            text=True,
+            timeout=2.5,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        if raw:
+            info = json.loads(raw)
+            if isinstance(info, list):
+                info = info[0] if info else {}
+            desc = str(info.get("InterfaceDescription") or info.get("Name") or "").lower()
+            medium = str(info.get("NdisPhysicalMedium") or "").lower()
+            speed = str(info.get("LinkSpeed") or "").strip()
+            if "wi-fi" in desc or "wireless" in desc or "wlan" in desc or "native802_11" in medium or medium == "9":
+                return "Wi-Fi", speed or None
+            if "wwan" in desc or "cellular" in desc or "lte" in desc or "5g" in desc or "mobile" in desc:
+                gen = _normalize_cellular_gen(desc) or "Mobile Data"
+                return gen, info.get("Name")
+            if "tailscale" in desc or "wireguard" in desc or "vpn" in desc or "tap" in desc:
+                return "VPN / Tunnel", info.get("Name")
+            return "Ethernet", speed or info.get("Name")
+    except Exception:  # noqa: BLE001
+        pass
+    return None, None
+
+
+def _get_darwin_interface_type(iface: str) -> str:
+    try:
+        out = subprocess.check_output(
+            ["networksetup", "-listallhardwareports"],
+            text=True,
+            timeout=1.5,
+            stderr=subprocess.DEVNULL,
+        )
+        cur_port = ""
+        for line in out.splitlines():
+            if line.startswith("Hardware Port:"):
+                cur_port = line.split(":", 1)[1].strip().lower()
+            elif line.startswith("Device:") and line.split(":", 1)[1].strip() == iface:
+                if "wi-fi" in cur_port or "airport" in cur_port:
+                    return "Wi-Fi"
+                if "usb" in cur_port or "iphone" in cur_port:
+                    return "USB Tethering"
+                return "Ethernet"
+    except Exception:  # noqa: BLE001
+        pass
+    return _classify_interface_type(iface)
+
+
+def _detect_connection_type(
+    interfaces: list[dict[str, Any]],
+    primary_ip: str | None,
+    sys_net_dir: Path = Path("/sys/class/net"),
+    proc_route_path: Path = Path("/proc/net/route"),
+) -> tuple[str, str | None, str | None, bool]:
+    """Detect active host network connection type (Wi-Fi, Ethernet, 4G/5G, VPN, Offline)."""
+    by_name = {it["name"]: it for it in interfaces}
+    vpn_active = any(
+        it.get("type") == "VPN / Tunnel" and it.get("state") == "up"
+        for it in interfaces
+    )
+
+    if os.name == "nt":
+        win_type, win_detail = _get_windows_connection_type()
+        if win_type:
+            return win_type, win_detail, None, vpn_active
+
+    default_iface = _default_route_interface(proc_route_path)
+    chosen: dict[str, Any] | None = by_name.get(default_iface) if default_iface else None
+
+    if chosen and chosen.get("type") == "VPN / Tunnel":
+        underlying = [
+            it for it in interfaces
+            if it.get("state") == "up" and it.get("type") in _PHYSICAL_PRIORITY
+        ]
+        if underlying:
+            underlying.sort(key=lambda x: _PHYSICAL_PRIORITY.get(x.get("type", ""), 99))
+            chosen = underlying[0]
+
+    if chosen is None:
+        up_phys = [
+            it for it in interfaces
+            if it.get("state") == "up" and it.get("type") in _PHYSICAL_PRIORITY
+        ]
+        if up_phys:
+            up_phys.sort(key=lambda x: _PHYSICAL_PRIORITY.get(x.get("type", ""), 99))
+            chosen = up_phys[0]
+
+    if chosen is None:
+        if primary_ip:
+            if vpn_active:
+                return "VPN / Tunnel", default_iface, default_iface, True
+            return "Connected", default_iface, default_iface, vpn_active
+        return "Offline", None, None, False
+
+    iface_name = chosen["name"]
+    base_type = (
+        _get_darwin_interface_type(iface_name)
+        if sys.platform == "darwin" and not sys_net_dir.is_dir()
+        else chosen.get("type", "Other")
+    )
+
+    details: list[str] = [iface_name]
+    if base_type == "Mobile Data":
+        cell_gen, cell_op = _get_termux_cellular_info() if is_termux() else (None, None)
+        conn_label = cell_gen or "Mobile Data (4G/5G)"
+        if cell_op:
+            details.append(cell_op)
+    else:
+        conn_label = base_type
+        speed_raw = _read_text(sys_net_dir / iface_name / "speed")
+        if speed_raw and speed_raw.isdigit() and int(speed_raw) > 0:
+            details.append(f"{speed_raw} Mbps")
+
+    if vpn_active and base_type != "VPN / Tunnel":
+        conn_label = f"{conn_label} + VPN"
+
+    return conn_label, " · ".join(details), default_iface or iface_name, vpn_active
+
+
 def _get_network_info(
     web_host: str,
     web_port: int,
     tunnel_url: str | None,
     telegram_online: bool,
+    sys_net_dir: Path = Path("/sys/class/net"),
+    proc_route_path: Path = Path("/proc/net/route"),
 ) -> dict[str, Any]:
     hostname = socket.gethostname()
     primary_ip: str | None = None
@@ -392,7 +674,7 @@ def _get_network_info(
                 net_stats[name.strip()] = (int(cols[0]), int(cols[8]))
 
     interfaces: list[dict[str, Any]] = []
-    sys_net = Path("/sys/class/net")
+    sys_net = Path(sys_net_dir)
     if sys_net.is_dir():
         try:
             iface_dirs = sorted(sys_net.iterdir(), key=lambda p: p.name)
@@ -407,6 +689,7 @@ def _get_network_info(
             interfaces.append(
                 {
                     "name": name,
+                    "type": _classify_interface_type(name, entry),
                     "state": state,
                     "mac": mac,
                     "mtu": int(mtu_raw) if mtu_raw and mtu_raw.isdigit() else None,
@@ -418,8 +701,19 @@ def _get_network_info(
             )
         interfaces.sort(key=lambda x: (x["name"] == "lo", x["state"] != "up", x["name"]))
 
+    conn_type, conn_detail, default_iface, vpn_active = _detect_connection_type(
+        interfaces,
+        primary_ip=primary_ip,
+        sys_net_dir=sys_net,
+        proc_route_path=proc_route_path,
+    )
+
     return {
         "hostname": hostname,
+        "connection_type": conn_type,
+        "connection_detail": conn_detail,
+        "default_interface": default_iface,
+        "vpn_active": vpn_active,
         "primary_ip": primary_ip,
         "ips": ips,
         "interfaces": interfaces,
